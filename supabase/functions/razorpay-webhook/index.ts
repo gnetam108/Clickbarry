@@ -78,13 +78,20 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(401, { success: false, error: "Invalid webhook signature." });
     }
 
-    const payload = JSON.parse(rawBody);
+    let payload: Record<string, any>;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return jsonResponse(400, { success: false, error: "Malformed webhook JSON body." });
+    }
+
     const eventName = String(payload?.event || "").trim();
     const paymentEntity = payload?.payload?.payment?.entity || null;
     const refundEntity = payload?.payload?.refund?.entity || null;
+    const orderEntity = payload?.payload?.order?.entity || null;
 
     const paymentId = String(paymentEntity?.id || refundEntity?.payment_id || "").trim();
-    const orderIdFromEntity = String(paymentEntity?.order_id || "").trim();
+    const orderIdFromEntity = String(paymentEntity?.order_id || orderEntity?.id || "").trim();
 
     const headerEventId = (req.headers.get("x-razorpay-event-id") || "").trim();
     const derivedEventId =
@@ -137,7 +144,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(200, { success: true, ignored: true, reason: "Non-order payment ignored" });
     }
 
-    // Fetch Razorpay order to inspect server notes as well
+    // Fetch Razorpay order to inspect authoritative order amount/currency & server notes
     const rzpOrderRes = await fetch(
       `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}`,
       {
@@ -146,29 +153,36 @@ Deno.serve(async (req: Request) => {
       }
     );
     const liveOrder = rzpOrderRes.ok ? await rzpOrderRes.json() : null;
+    if (!rzpOrderRes.ok || !liveOrder?.id) {
+      return jsonResponse(502, { success: false, error: "Failed to verify order with Razorpay API." });
+    }
 
     // Resolve seller_id from DB order record first, then cross-check Razorpay notes
     const { data: existingOrderRow } = await supabaseAdmin
       .from("seller_membership_payments")
-      .select("id, seller_id, status")
+      .select("id, seller_id, status, signature_verified, verification_source")
       .eq("razorpay_order_id", razorpayOrderId)
       .maybeSingle();
 
-    const notesSellerId = String(
-      livePayment?.notes?.seller_id || liveOrder?.notes?.seller_id || ""
-    ).trim();
+    const orderNotesSellerId = String(liveOrder?.notes?.seller_id || "").trim();
+    const paymentNotesSellerId = String(livePayment?.notes?.seller_id || "").trim();
+    const notesSellerId = paymentNotesSellerId || orderNotesSellerId;
 
     if (
       existingOrderRow?.seller_id &&
-      notesSellerId &&
-      existingOrderRow.seller_id !== notesSellerId
+      ((orderNotesSellerId && existingOrderRow.seller_id !== orderNotesSellerId) ||
+        (paymentNotesSellerId && existingOrderRow.seller_id !== paymentNotesSellerId))
     ) {
       await supabaseAdmin.from("referral_fraud_logs").insert({
         user_id: existingOrderRow.seller_id,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
-        details: "Webhook payment notes.seller_id mismatched existing seller_membership_payments owner.",
-        metadata: { razorpay_order_id: razorpayOrderId, notes_seller_id: notesSellerId },
+        details: "Webhook payment/order notes.seller_id mismatched existing seller_membership_payments owner.",
+        metadata: {
+          razorpay_order_id: razorpayOrderId,
+          order_notes_seller_id: orderNotesSellerId,
+          payment_notes_seller_id: paymentNotesSellerId,
+        },
       });
       return jsonResponse(400, { success: false, error: "Seller ownership mismatch." });
     }
@@ -181,9 +195,14 @@ Deno.serve(async (req: Request) => {
     // 4. Handle captured payment events
     if (eventName === "payment.captured" || eventName === "order.paid") {
       if (
+        Number(liveOrder.amount) !== MEMBERSHIP_AMOUNT_PAISE ||
+        String(liveOrder.currency || "").toUpperCase() !== MEMBERSHIP_CURRENCY ||
         Number(livePayment.amount) !== MEMBERSHIP_AMOUNT_PAISE ||
         String(livePayment.currency || "").toUpperCase() !== MEMBERSHIP_CURRENCY ||
-        String(livePayment.status || "").toLowerCase() !== "captured"
+        String(livePayment.status || "").toLowerCase() !== "captured" ||
+        livePayment.captured === false ||
+        Number(livePayment.amount_refunded || 0) > 0 ||
+        Boolean(livePayment.refund_status)
       ) {
         return jsonResponse(400, {
           success: false,
@@ -211,7 +230,11 @@ Deno.serve(async (req: Request) => {
           p_razorpay_event_id: derivedEventId || null,
           p_gateway_method: livePayment.method || null,
           p_bank_rrn: bankRrn,
-          p_raw_payload: { webhook_event: eventName, payment: livePayment },
+          p_raw_payload: {
+            ...livePayment,
+            webhook_event: eventName,
+            raw_webhook_event_id: derivedEventId || null,
+          },
         }
       );
 
@@ -230,10 +253,41 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // 5. Handle payment failure
+    // 5. Log payment.authorized WITHOUT activating membership
+    if (eventName === "payment.authorized" && existingOrderRow) {
+      const { error: authTxErr } = await supabaseAdmin
+        .from("razorpay_transactions")
+        .insert({
+          membership_payment_id: existingOrderRow.id,
+          seller_id: sellerId,
+          razorpay_order_id: razorpayOrderId,
+          razorpay_payment_id: paymentId,
+          razorpay_event_id: derivedEventId || null,
+          event_type: "payment_authorized",
+          status: String(livePayment.status || "authorized").toLowerCase(),
+          amount: 999.0,
+          amount_paise: MEMBERSHIP_AMOUNT_PAISE,
+          currency: MEMBERSHIP_CURRENCY,
+          signature_verified: true,
+          verification_source: "edge_hmac_webhook",
+          raw_payload: livePayment,
+        });
+
+      if (authTxErr && authTxErr.code !== "23505") {
+        return jsonResponse(500, { success: false, error: authTxErr.message });
+      }
+
+      return jsonResponse(200, {
+        success: true,
+        event: eventName,
+        membership_activated: false,
+      });
+    }
+
+    // 6. Handle payment failure
     if (eventName === "payment.failed" && existingOrderRow) {
       if (existingOrderRow.status !== "captured" && existingOrderRow.status !== "refunded") {
-        await supabaseAdmin
+        const { error: failUpdErr } = await supabaseAdmin
           .from("seller_membership_payments")
           .update({
             status: "failed",
@@ -243,6 +297,10 @@ Deno.serve(async (req: Request) => {
             raw_gateway_response: livePayment,
           })
           .eq("id", existingOrderRow.id);
+
+        if (failUpdErr) {
+          return jsonResponse(500, { success: false, error: failUpdErr.message });
+        }
       }
 
       const { error: failTxErr } = await supabaseAdmin
@@ -270,7 +328,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(200, { success: true, event: eventName });
     }
 
-    // 6. Handle refunds (revokes membership & reverses ₹100 Seller referral bonus via DB trigger)
+    // 7. Handle refunds (revokes membership & reverses ₹100 Seller referral bonus via DB trigger)
     if (
       (eventName === "refund.processed" ||
         eventName === "refund.created" ||
@@ -283,15 +341,23 @@ Deno.serve(async (req: Request) => {
         const refundId = String(refundEntity?.id || payload?.payload?.refund?.entity?.id || "").trim() || null;
 
         if (existingOrderRow.status !== "refunded") {
-          await supabaseAdmin
+          const { error: refUpdErr } = await supabaseAdmin
             .from("seller_membership_payments")
             .update({
               status: "refunded",
+              razorpay_payment_id: paymentId,
+              razorpay_signature: signature,
+              signature_verified: true,
+              verification_source: existingOrderRow.verification_source || "edge_hmac_webhook",
               refund_id: refundId,
               refunded_at: new Date().toISOString(),
               raw_gateway_response: livePayment,
             })
             .eq("id", existingOrderRow.id);
+
+          if (refUpdErr) {
+            return jsonResponse(500, { success: false, error: refUpdErr.message });
+          }
         }
 
         if (derivedEventId) {

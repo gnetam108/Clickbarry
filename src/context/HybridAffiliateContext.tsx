@@ -205,16 +205,11 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
     setIsLoadingExternal(true);
 
     try {
-      const [linksRes, extRes, clicksRes, commsRes] = await Promise.all([
+      const [linksRes, clicksRes, commsRes] = await Promise.all([
         supabase
           .from('affiliate_links')
           .select('*')
           .eq('affiliate_id', user.id)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('affiliate_products')
-          .select('*')
-          .or(`affiliate_id.eq.${user.id},is_admin_product.eq.true`)
           .order('created_at', { ascending: false }),
         supabase
           .from('affiliate_clicks')
@@ -233,29 +228,6 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
         setAffiliateLinks(linksRes.data.map(mapLinkRow));
       }
 
-      if (!extRes.error && extRes.data) {
-        setExternalProducts(
-          extRes.data.map((r: any) => ({
-            id: r.id,
-            affiliateId: r.affiliate_id,
-            title: r.title,
-            imageUrl: r.image_url,
-            description: r.description,
-            price: Number(r.price),
-            networkName: r.network_name,
-            networkId: r.network_id || 'other',
-            affiliateProductUrl: r.affiliate_product_url,
-            commissionRate: Number(r.commission_rate || 0),
-            category: r.category,
-            isAdminProduct: Boolean(r.is_admin_product),
-            status: r.status,
-            clicksCount: Number(r.clicks_count || 0),
-            createdAt: r.created_at,
-            updatedAt: r.updated_at
-          }))
-        );
-      }
-
       if (!clicksRes.error && clicksRes.data) {
         setRecentClicks(clicksRes.data.map(mapClickRow));
       }
@@ -265,14 +237,39 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
       }
 
       if (isAdmin) {
-        const [allLinksRes, allClicksRes, allCommsRes] = await Promise.all([
+        const [extRes, allLinksRes, allClicksRes, allCommsRes] = await Promise.all([
+          supabase.from('affiliate_products').select('*').order('created_at', { ascending: false }),
           supabase.from('affiliate_links').select('*').order('created_at', { ascending: false }),
           supabase.from('affiliate_clicks').select('*').order('created_at', { ascending: false }).limit(500),
           supabase.from('commission_records').select('*').order('created_at', { ascending: false })
         ]);
+        if (!extRes.error && extRes.data) {
+          setExternalProducts(
+            extRes.data.map((r: any) => ({
+              id: r.id,
+              affiliateId: r.affiliate_id,
+              title: r.title,
+              imageUrl: r.image_url,
+              description: r.description,
+              price: Number(r.price),
+              networkName: r.network_name,
+              networkId: r.network_id || 'other',
+              affiliateProductUrl: r.affiliate_product_url,
+              commissionRate: Number(r.commission_rate || 0),
+              category: r.category,
+              isAdminProduct: Boolean(r.is_admin_product),
+              status: r.status,
+              clicksCount: Number(r.clicks_count || 0),
+              createdAt: r.created_at,
+              updatedAt: r.updated_at
+            }))
+          );
+        }
         if (!allLinksRes.error && allLinksRes.data) setAllAffiliateLinks(allLinksRes.data.map(mapLinkRow));
         if (!allClicksRes.error && allClicksRes.data) setAllRecentClicks(allClicksRes.data.map(mapClickRow));
         if (!allCommsRes.error && allCommsRes.data) setAllCommissionRecords(allCommsRes.data.map(mapCommRow));
+      } else {
+        setExternalProducts([]);
       }
     } catch (err) {
       console.warn('Could not query Supabase affiliate tables:', err);
@@ -492,11 +489,15 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
     return finalUrl;
   };
 
+  // Legacy external product records may only be managed by Admin; Affiliates can never list products.
   const addExternalProduct = async (
     input: AddExternalProductInput
   ): Promise<{ success: boolean; product?: ExternalAffiliateProduct; error?: string }> => {
-    if (!user) {
-      return { success: false, error: 'Please log in to add external affiliate products' };
+    if (!user || !isAdmin) {
+      return {
+        success: false,
+        error: 'Affiliates cannot create or list products. Only verified Sellers may submit products for Admin approval.'
+      };
     }
 
     const { isValid, sanitizedUrl, error: urlErr } = validateSafeUrl(input.affiliateProductUrl);
@@ -516,7 +517,7 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
       affiliateProductUrl: sanitizedUrl,
       commissionRate: Number(input.commissionRate) || 0,
       category: input.category,
-      isAdminProduct: isAdmin && Boolean(input.isAdminProduct),
+      isAdminProduct: Boolean(input.isAdminProduct),
       status: input.status || 'published',
       clicksCount: 0,
       createdAt: new Date().toISOString(),
@@ -559,13 +560,15 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
     id: string,
     updates: Partial<ExternalAffiliateProduct>
   ): Promise<{ success: boolean; error?: string }> => {
+    if (!user || !isAdmin) {
+      return {
+        success: false,
+        error: 'Unauthorized: Only Admin may manage legacy affiliate product records.'
+      };
+    }
+
     const target = externalProducts.find((p) => p.id === id);
     if (!target) return { success: false, error: 'Product not found' };
-
-    const isOwner = user && target.affiliateId === user.id;
-    if (!isOwner && !isAdmin) {
-      return { success: false, error: 'Unauthorized: You can only edit your own products.' };
-    }
 
     if (supabase) {
       try {
@@ -597,13 +600,15 @@ export const HybridAffiliateProvider: React.FC<{ children: React.ReactNode }> = 
   };
 
   const deleteExternalProduct = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    if (!user || !isAdmin) {
+      return {
+        success: false,
+        error: 'Unauthorized: Only Admin may manage legacy affiliate product records.'
+      };
+    }
+
     const target = externalProducts.find((p) => p.id === id);
     if (!target) return { success: false, error: 'Product not found' };
-
-    const isOwner = user && target.affiliateId === user.id;
-    if (!isOwner && !isAdmin) {
-      return { success: false, error: 'Unauthorized: You can only delete your own products.' };
-    }
 
     if (supabase) {
       try {

@@ -39,8 +39,8 @@ export const AddExternalProductModal: React.FC<AddExternalProductModalProps> = (
   isAdminMode = false,
   editingProduct
 }) => {
-  const { user } = useAuth();
-  const { addExternalProduct, updateExternalProduct, networks } = useHybridAffiliate();
+  const { user, isAdmin } = useAuth();
+  const { addExternalProduct, updateExternalProduct } = useHybridAffiliate();
   const { uploadProductImage, showToast } = useProducts();
 
   const [title, setTitle] = useState(editingProduct?.title || '');
@@ -62,7 +62,7 @@ export const AddExternalProductModal: React.FC<AddExternalProductModalProps> = (
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  if (!isOpen || !isAdmin) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -80,6 +80,11 @@ export const AddExternalProductModal: React.FC<AddExternalProductModalProps> = (
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!isAdmin) {
+      setError('Affiliates cannot create or list products.');
+      return;
+    }
 
     if (!title.trim()) {
       setError('Product title is required.');

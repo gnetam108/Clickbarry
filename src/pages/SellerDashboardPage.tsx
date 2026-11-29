@@ -1043,16 +1043,29 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             {membershipPayment && (
               <div className="p-4 rounded-xl bg-[#1b1046] border border-purple-800/60 text-xs space-y-1.5">
                 <div className="flex justify-between">
-                  <span className="text-slate-400">Transaction ID:</span>
-                  <span className="font-mono text-white">{membershipPayment.txnid}</span>
+                  <span className="text-slate-400">Razorpay Order ID:</span>
+                  <span className="font-mono text-white">
+                    {membershipPayment.razorpayOrderId || membershipPayment.txnid || '—'}
+                  </span>
                 </div>
+                {(membershipPayment.razorpayPaymentId || membershipPayment.payuId) && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Razorpay Payment ID:</span>
+                    <span className="font-mono text-emerald-300">
+                      {membershipPayment.razorpayPaymentId || membershipPayment.payuId}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">Amount Paid:</span>
                   <span className="font-bold text-emerald-400">₹{membershipPayment.amount}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Status:</span>
-                  <span className="uppercase font-bold text-white">{membershipPayment.status}</span>
+                  <span className="uppercase font-bold text-white">
+                    {membershipPayment.status}
+                    {membershipPayment.signatureVerified ? ' (Server Verified)' : ''}
+                  </span>
                 </div>
               </div>
             )}
@@ -1063,8 +1076,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <span>
                     {isPaymentGatewayEnabled
-                      ? 'Activate your ₹999 Lifetime Seller Membership via PayU Hosted Checkout.'
-                      : 'PayU Checkout is temporarily disabled pending server verification setup. Product submission remains locked until verification completes.'}
+                      ? 'Complete your one-time ₹999 payment via Razorpay Secure Checkout. Your Seller Dashboard unlocks automatically after server-side HMAC & Razorpay API verification.'
+                      : 'Razorpay Checkout is temporarily disabled pending server verification setup. Product submission remains locked until verification completes.'}
                   </span>
                 </div>
                 <button

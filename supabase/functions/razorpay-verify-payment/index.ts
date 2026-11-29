@@ -3,13 +3,17 @@
 // File: supabase/functions/razorpay-verify-payment/index.ts
 // Verifies Razorpay Checkout HMAC-SHA256 signature using RAZORPAY_KEY_SECRET,
 // fetches live payment & order details from Razorpay API, enforces ownership,
-// 99900 paise, INR, and captured status, then invokes verify_razorpay_seller_membership.
+// 99900 paise, INR, non-refunded & captured status, then invokes
+// verify_razorpay_seller_membership.
 // ==============================================================================
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const MEMBERSHIP_AMOUNT_PAISE = 99900;
 const MEMBERSHIP_CURRENCY = "INR";
+const ORDER_ID_REGEX = /^order_[A-Za-z0-9]+$/;
+const PAYMENT_ID_REGEX = /^pay_[A-Za-z0-9]+$/;
+const HEX_SIG_REGEX = /^[a-fA-F0-9]{64}$/;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://clickbarry.com",
@@ -91,6 +95,16 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(req, 405, { success: false, error: "Method not allowed" });
   }
 
+  const reqOrigin = req.headers.get("origin") || "";
+  const configuredOrigins = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowlist = configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS;
+  if (reqOrigin && !isAllowedOrigin(reqOrigin, allowlist)) {
+    return jsonResponse(req, 403, { success: false, error: "Origin not allowed." });
+  }
+
   try {
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
     const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -120,7 +134,13 @@ Deno.serve(async (req: Request) => {
     }
 
     const sellerId = userData.user.id;
-    const body = await req.json();
+
+    let body: Record<string, unknown>;
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse(req, 400, { success: false, error: "Invalid JSON request body." });
+    }
 
     const razorpayOrderId = String(body?.razorpay_order_id || "").trim();
     const razorpayPaymentId = String(body?.razorpay_payment_id || "").trim();
@@ -130,6 +150,17 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, 400, {
         success: false,
         error: "Missing razorpay_order_id, razorpay_payment_id, or razorpay_signature.",
+      });
+    }
+
+    if (
+      !ORDER_ID_REGEX.test(razorpayOrderId) ||
+      !PAYMENT_ID_REGEX.test(razorpayPaymentId) ||
+      !HEX_SIG_REGEX.test(razorpaySignature)
+    ) {
+      return jsonResponse(req, 400, {
+        success: false,
+        error: "Invalid Razorpay identifier or signature format.",
       });
     }
 
@@ -156,7 +187,7 @@ Deno.serve(async (req: Request) => {
     // 2. Verify server-created order ownership before querying Razorpay API
     const { data: orderRow, error: orderErr } = await supabaseAdmin
       .from("seller_membership_payments")
-      .select("id, seller_id, razorpay_order_id, status, amount_paise, currency")
+      .select("id, seller_id, razorpay_order_id, razorpay_payment_id, signature_verified, status, amount_paise, currency")
       .eq("razorpay_order_id", razorpayOrderId)
       .maybeSingle();
 
@@ -178,6 +209,13 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, 403, {
         success: false,
         error: "Order ownership mismatch.",
+      });
+    }
+
+    if (orderRow.status === "refunded") {
+      return jsonResponse(req, 409, {
+        success: false,
+        error: "This membership order has been refunded and cannot be reactivated.",
       });
     }
 
@@ -232,14 +270,13 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // 4. Strictly validate Razorpay payment properties
+    // 4. Strictly validate Razorpay payment & order properties
     const paymentOrderId = String(rzpPayment.order_id || "").trim();
     const paymentAmount = Number(rzpPayment.amount);
     const paymentCurrency = String(rzpPayment.currency || "").trim().toUpperCase();
     const paymentStatus = String(rzpPayment.status || "").trim().toLowerCase();
-    const notesSellerId = String(
-      rzpPayment?.notes?.seller_id || rzpOrder?.notes?.seller_id || ""
-    ).trim();
+    const orderNotesSellerId = String(rzpOrder?.notes?.seller_id || "").trim();
+    const paymentNotesSellerId = String(rzpPayment?.notes?.seller_id || "").trim();
 
     if (paymentOrderId !== razorpayOrderId) {
       await supabaseAdmin.from("referral_fraud_logs").insert({
@@ -252,13 +289,20 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, 400, { success: false, error: "Payment order mismatch." });
     }
 
-    if (notesSellerId && notesSellerId !== sellerId) {
+    if (
+      orderNotesSellerId !== sellerId ||
+      (paymentNotesSellerId && paymentNotesSellerId !== sellerId)
+    ) {
       await supabaseAdmin.from("referral_fraud_logs").insert({
         user_id: sellerId,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
-        details: "Razorpay payment notes.seller_id mismatches authenticated user.",
-        metadata: { notes_seller_id: notesSellerId, auth_seller_id: sellerId },
+        details: "Razorpay order/payment notes.seller_id mismatches authenticated user.",
+        metadata: {
+          order_notes_seller_id: orderNotesSellerId,
+          payment_notes_seller_id: paymentNotesSellerId,
+          auth_seller_id: sellerId,
+        },
       });
       return jsonResponse(req, 403, { success: false, error: "Payment seller ownership mismatch." });
     }
@@ -278,11 +322,18 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    if (paymentStatus !== "captured") {
+    if (Number(rzpPayment.amount_refunded || 0) > 0 || Boolean(rzpPayment.refund_status)) {
+      return jsonResponse(req, 409, {
+        success: false,
+        error: "Payment has a refund recorded and cannot activate Seller Membership.",
+      });
+    }
+
+    if (paymentStatus !== "captured" || rzpPayment.captured === false) {
       return jsonResponse(req, 409, {
         success: false,
         status: paymentStatus,
-        error: `Payment is not captured yet (current status: ${paymentStatus}).`,
+        error: `Payment is not captured yet (current status: ${paymentStatus}). Membership remains locked until capture is confirmed.`,
       });
     }
 

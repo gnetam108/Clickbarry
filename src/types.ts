@@ -362,16 +362,27 @@ export interface SellerMembershipPayment {
   sellerId: string;
   sellerEmail: string;
   sellerName?: string;
-  txnid: string;
+  paymentGateway?: 'razorpay' | 'payu' | string;
+  txnid?: string;
   payuId?: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
   gatewayOrderId?: string;
   gatewayPaymentId?: string;
   amount: number; // 999.00
+  amountPaise?: number; // 99900
   currency: string;
-  status: 'pending' | 'success' | 'failed' | 'cancelled' | 'refunded';
+  status: 'created' | 'pending' | 'authorized' | 'captured' | 'success' | 'failed' | 'cancelled' | 'refunded';
   paymentMode?: string;
+  gatewayMethod?: string;
   bankRefNum?: string;
+  bankRrn?: string;
   hashVerified: boolean;
+  signatureVerified: boolean;
+  verificationSource?: string;
+  failureReason?: string;
+  refundId?: string;
+  verifiedAt?: string;
   membershipActivatedAt?: string;
   refundedAt?: string;
   createdAt: string;

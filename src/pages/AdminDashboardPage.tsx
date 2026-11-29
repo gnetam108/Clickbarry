@@ -1405,20 +1405,25 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   })}
               </div>
 
-              {/* PAYU LIFETIME SELLER MEMBERSHIP PAYMENTS TABLE */}
+              {/* RAZORPAY LIFETIME SELLER MEMBERSHIP PAYMENTS TABLE */}
               <div className="rounded-2xl bg-[#130b31] border border-purple-800/60 shadow-xl overflow-hidden space-y-3 p-5">
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-purple-900/60 pb-4">
                   <div>
                     <h4 className="font-extrabold text-base text-white flex items-center gap-2">
                       <CreditCard className="w-5 h-5 text-emerald-400" />
-                      <span>PayU Lifetime Seller Membership Payments (₹999 INR)</span>
+                      <span>Razorpay Lifetime Seller Membership Payments (₹999 INR)</span>
                     </h4>
                     <p className="text-xs text-slate-400">
-                      PayU Checkout Gateway: <strong>{isPaymentGatewayEnabled ? 'Live Server Verification Active' : 'Pending Server Integration (Disabled)'}</strong>
+                      Razorpay Checkout Gateway: <strong>{isPaymentGatewayEnabled ? 'Live Server Verification Active' : 'Pending Server Integration (Disabled)'}</strong>
                     </p>
                   </div>
                   <span className="text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-3 py-1 rounded-full font-bold">
-                    {allMembershipPayments.filter((p) => p.status === 'success').length} Active Memberships
+                    {
+                      allMembershipPayments.filter(
+                        (p) => (p.status === 'captured' || p.status === 'success') && p.signatureVerified
+                      ).length
+                    }{' '}
+                    Active Memberships
                   </span>
                 </div>
 
@@ -1428,8 +1433,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       <tr>
                         <th className="py-3 px-4">Seller</th>
                         <th className="py-3 px-4">Amount</th>
-                        <th className="py-3 px-4">PayU TXNID</th>
-                        <th className="py-3 px-4">PayU ID (Mihpayid)</th>
+                        <th className="py-3 px-4">Razorpay Order ID</th>
+                        <th className="py-3 px-4">Razorpay Payment ID</th>
                         <th className="py-3 px-4">Payment Mode</th>
                         <th className="py-3 px-4">Payment Status</th>
                         <th className="py-3 px-4">Verification</th>
@@ -1441,65 +1446,69 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       {allMembershipPayments.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="py-8 text-center text-slate-400">
-                            No PayU membership transactions recorded yet.
+                            No Razorpay membership transactions recorded yet.
                           </td>
                         </tr>
                       ) : (
-                        allMembershipPayments.map((p) => (
-                          <tr key={p.id} className="hover:bg-purple-950/30 transition-colors">
-                            <td className="py-3 px-4">
-                              <span className="font-bold text-white block truncate max-w-[150px]">{p.sellerName || 'Seller'}</span>
-                              <span className="text-[10px] text-pink-300 font-mono block truncate max-w-[150px]">{p.sellerEmail}</span>
-                            </td>
-                            <td className="py-3 px-4 font-bold text-emerald-400 text-sm">
-                              ₹{p.amount.toFixed(2)}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-slate-300 text-[11px]">
-                              {p.txnid}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-slate-400 text-[11px]">
-                              {p.payuId || '—'}
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className="px-2 py-0.5 rounded-lg bg-purple-950 text-indigo-300 border border-purple-800 text-[10px] font-mono uppercase">
-                                {p.paymentMode || 'UPI'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                                  p.status === 'success'
-                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                    : p.status === 'pending'
-                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                    : 'bg-red-500/20 text-red-300 border border-red-500/40'
-                                }`}
-                              >
-                                {p.status}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className={`text-[11px] font-semibold flex items-center gap-1 ${p.status === 'success' ? 'text-emerald-400' : 'text-amber-300'}`}>
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>{p.status === 'success' ? 'Verified' : 'Unverified'}</span>
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-slate-400 text-[11px]">
-                              {new Date(p.createdAt).toLocaleDateString()}
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <span
-                                className={`text-[10px] font-extrabold px-2.5 py-1 rounded-xl whitespace-nowrap ${
-                                  p.status === 'success'
-                                    ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow'
-                                    : 'bg-slate-800 text-slate-400'
-                                }`}
-                              >
-                                {p.status === 'success' ? 'LIFETIME ACTIVE' : 'INACTIVE'}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
+                        allMembershipPayments.map((p) => {
+                          const isPaidActive =
+                            (p.status === 'captured' || p.status === 'success') && p.signatureVerified;
+                          return (
+                            <tr key={p.id} className="hover:bg-purple-950/30 transition-colors">
+                              <td className="py-3 px-4">
+                                <span className="font-bold text-white block truncate max-w-[150px]">{p.sellerName || 'Seller'}</span>
+                                <span className="text-[10px] text-pink-300 font-mono block truncate max-w-[150px]">{p.sellerEmail}</span>
+                              </td>
+                              <td className="py-3 px-4 font-bold text-emerald-400 text-sm">
+                                ₹{p.amount.toFixed(2)}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-slate-300 text-[11px]">
+                                {p.razorpayOrderId || p.txnid || '—'}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-slate-400 text-[11px]">
+                                {p.razorpayPaymentId || p.payuId || '—'}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span className="px-2 py-0.5 rounded-lg bg-purple-950 text-indigo-300 border border-purple-800 text-[10px] font-mono uppercase">
+                                  {p.gatewayMethod || p.paymentMode || 'RAZORPAY'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                                    isPaidActive
+                                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                      : p.status === 'created' || p.status === 'pending' || p.status === 'authorized'
+                                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                      : 'bg-red-500/20 text-red-300 border border-red-500/40'
+                                  }`}
+                                >
+                                  {p.status}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span className={`text-[11px] font-semibold flex items-center gap-1 ${p.signatureVerified ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{p.signatureVerified ? 'Verified' : 'Unverified'}</span>
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-slate-400 text-[11px]">
+                                {new Date(p.createdAt).toLocaleDateString()}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <span
+                                  className={`text-[10px] font-extrabold px-2.5 py-1 rounded-xl whitespace-nowrap ${
+                                    isPaidActive
+                                      ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow'
+                                      : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {isPaidActive ? 'LIFETIME ACTIVE' : 'INACTIVE'}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

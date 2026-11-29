@@ -510,23 +510,37 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!targetUser) return { success: false, error: 'User not found' };
 
     if (supabase) {
-      const updates: any = { subscription_status: subStatus };
+      if (subStatus === 'active') {
+        // Strictly require a real server-verified captured ₹999 (99900 paise) Razorpay payment
+        const { data: verifiedPayment, error: payCheckErr } = await supabase
+          .from('seller_membership_payments')
+          .select('id, razorpay_payment_id')
+          .eq('seller_id', userId)
+          .eq('payment_gateway', 'razorpay')
+          .eq('status', 'captured')
+          .eq('signature_verified', true)
+          .eq('amount_paise', 99900)
+          .limit(1)
+          .maybeSingle();
+
+        if (payCheckErr || !verifiedPayment) {
+          const msg =
+            'Cannot activate Seller Membership without a server-verified captured ₹999 Razorpay payment.';
+          showToast(msg, 'error');
+          return { success: false, error: msg };
+        }
+      }
+
+      const updates: Record<string, unknown> = { subscription_status: subStatus };
       if (subStatus === 'active') {
         updates.seller_verified = true;
         updates.membership_activated_at = new Date().toISOString();
+      } else if (subStatus === 'refunded' || subStatus === 'none' || subStatus === 'failed') {
+        updates.seller_verified = false;
       }
+
       const { error } = await supabase.from('profiles').update(updates).eq('id', userId);
       if (error) return { success: false, error: error.message };
-
-      // Trigger ₹100 Seller Referral Bonus if membership just became verified active
-      if (subStatus === 'active') {
-        try {
-          await supabase.rpc('process_seller_referral_reward', {
-            p_seller_id: userId,
-            p_payment_txnid: `ADMIN_VERIFIED_${Date.now()}`
-          });
-        } catch {}
-      }
     }
 
     setUsers((prev) =>
@@ -535,7 +549,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ? {
               ...u,
               subscriptionStatus: subStatus,
-              sellerVerified: subStatus === 'active' ? true : u.sellerVerified
+              sellerVerified: subStatus === 'active' ? true : false
             }
           : u
       )

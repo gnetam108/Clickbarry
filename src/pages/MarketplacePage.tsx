@@ -37,7 +37,7 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({
   const [searchParams] = useSearchParams();
   const { products, recordView, recordClick, reportProduct, showToast } = useProducts();
   const { user, role } = useAuth();
-  const { adminProducts, recordOutboundClick } = useHybridAffiliate();
+  const { recordOutboundClick } = useHybridAffiliate();
 
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
   const [selectedCategory, setSelectedCategory] = useState<string>(
@@ -59,43 +59,10 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({
     if (cat !== null) setSelectedCategory(cat);
   }, [searchParams]);
 
-  // Combine approved Marketplace Seller products + Admin-published network products (all real DB records)
-  const allMarketplaceProducts = useMemo(() => {
-    const adminMapped: Product[] = adminProducts
-      .filter((ap) => ap.status === 'published')
-      .map((ap) => ({
-        id: ap.id,
-        title: ap.title,
-        sellerName: ap.networkName,
-        sellerVerified: true,
-        category: ap.category,
-        categoryLabel: ap.networkName,
-        price: ap.price,
-        originalPrice: ap.price,
-        commissionRate: ap.commissionRate || 10,
-        rating: 0,
-        reviewsCount: 0,
-        salesCount: 0,
-        views: 0,
-        clicks: ap.clicksCount || 0,
-        originalUrl: ap.affiliateProductUrl,
-        affiliateUrl: ap.affiliateProductUrl,
-        merchantName: ap.networkName,
-        networkName: ap.networkName,
-        networkId: ap.networkId,
-        image: ap.imageUrl,
-        description: ap.description,
-        features: ['Verified product listing', 'Direct merchant checkout'],
-        fileFormat: `${ap.networkName} Order`,
-        isAdminProduct: true,
-        isExternalAffiliate: true,
-        approvalStatus: 'approved',
-        status: 'published',
-        createdAt: ap.createdAt
-      }));
-
-    return [...products, ...adminMapped];
-  }, [products, adminProducts]);
+  // Marketplace displays strictly Admin-approved, published Seller products from public.products
+  const marketplaceProducts = useMemo(() => {
+    return products.filter((p) => p.status === 'published' && p.approvalStatus === 'approved');
+  }, [products]);
 
   const categories = [
     { id: 'all', label: 'All Products' },
@@ -107,7 +74,7 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({
   ];
 
   const filteredProducts = useMemo(() => {
-    return allMarketplaceProducts
+    return marketplaceProducts
       .filter((prod) => {
         const matchesSearch =
           prod.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -129,7 +96,7 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({
         }
         return (b.salesCount || 0) + (b.clicks || 0) - ((a.salesCount || 0) + (a.clicks || 0));
       });
-  }, [allMarketplaceProducts, searchQuery, selectedCategory, sortBy]);
+  }, [marketplaceProducts, searchQuery, selectedCategory, sortBy]);
 
   const handleOpenDetails = (prod: Product) => {
     recordView(prod.id);
@@ -280,12 +247,12 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({
               <ShoppingBag className="w-10 h-10 text-pink-400 mx-auto" />
               <div className="space-y-1">
                 <p className="text-white text-lg font-bold">
-                  {allMarketplaceProducts.length === 0
+                  {marketplaceProducts.length === 0
                     ? 'No approved marketplace products yet'
                     : 'No products found matching your search'}
                 </p>
                 <p className="text-slate-400 text-xs max-w-md mx-auto">
-                  {allMarketplaceProducts.length === 0
+                  {marketplaceProducts.length === 0
                     ? 'Once Sellers submit products and the platform approves them, they appear right here for Affiliates to promote.'
                     : 'Try clearing your search or switching category filters.'}
                 </p>

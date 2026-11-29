@@ -1,8 +1,8 @@
 // ==============================================================================
 // ClickBarry Supabase Edge Function: razorpay-create-order
 // File: supabase/functions/razorpay-create-order/index.ts
-// Creates a verified ₹999 (99900 paise, INR) Razorpay Order for an authenticated
-// Seller and records the unverified order intent in seller_membership_payments.
+// Creates (or safely reuses an unpaid open) ₹999 (99900 paise, INR) Razorpay Order
+// for an authenticated Seller and logs the unverified order intent.
 // ==============================================================================
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -10,6 +10,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const MEMBERSHIP_AMOUNT_INR = 999.0;
 const MEMBERSHIP_AMOUNT_PAISE = 99900;
 const MEMBERSHIP_CURRENCY = "INR";
+const OPEN_ORDER_REUSE_WINDOW_MS = 20 * 60 * 1000;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://clickbarry.com",
@@ -63,6 +64,16 @@ Deno.serve(async (req: Request) => {
 
   if (req.method !== "POST") {
     return jsonResponse(req, 405, { success: false, error: "Method not allowed" });
+  }
+
+  const reqOrigin = req.headers.get("origin") || "";
+  const configuredOrigins = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowlist = configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS;
+  if (reqOrigin && !isAllowedOrigin(reqOrigin, allowlist)) {
+    return jsonResponse(req, 403, { success: false, error: "Origin not allowed." });
   }
 
   try {
@@ -141,9 +152,72 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    const basicAuth = btoa(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`);
+
+    // Reuse an open, recent ₹999 order if still unpaid on Razorpay API (prevents duplicate orders/double charges)
+    const { data: recentOpenOrder } = await supabaseAdmin
+      .from("seller_membership_payments")
+      .select("id, razorpay_order_id, status, amount_paise, currency, created_at")
+      .eq("seller_id", sellerId)
+      .eq("payment_gateway", "razorpay")
+      .in("status", ["created", "pending"])
+      .not("razorpay_order_id", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (recentOpenOrder?.razorpay_order_id) {
+      const createdAtMs = new Date(recentOpenOrder.created_at).getTime();
+      const isFresh = Number.isFinite(createdAtMs) && Date.now() - createdAtMs < OPEN_ORDER_REUSE_WINDOW_MS;
+
+      if (isFresh) {
+        try {
+          const checkOrderRes = await fetch(
+            `https://api.razorpay.com/v1/orders/${encodeURIComponent(recentOpenOrder.razorpay_order_id)}`,
+            {
+              method: "GET",
+              headers: { "Authorization": `Basic ${basicAuth}` },
+            }
+          );
+          if (checkOrderRes.ok) {
+            const existingRzpOrder = await checkOrderRes.json();
+            const existingOrderStatus = String(existingRzpOrder?.status || "").toLowerCase();
+
+            if (existingOrderStatus === "paid" || Number(existingRzpOrder?.amount_paid || 0) >= MEMBERSHIP_AMOUNT_PAISE) {
+              return jsonResponse(req, 409, {
+                success: false,
+                already_paid: true,
+                order_id: recentOpenOrder.razorpay_order_id,
+                error: "Payment has already been completed on your existing order. Please refresh your membership status.",
+              });
+            }
+
+            if (
+              (existingOrderStatus === "created" || existingOrderStatus === "attempted") &&
+              Number(existingRzpOrder?.amount) === MEMBERSHIP_AMOUNT_PAISE &&
+              String(existingRzpOrder?.currency || "").toUpperCase() === MEMBERSHIP_CURRENCY &&
+              String(existingRzpOrder?.notes?.seller_id || "") === sellerId
+            ) {
+              return jsonResponse(req, 200, {
+                success: true,
+                reused_order: true,
+                key_id: RAZORPAY_KEY_ID,
+                order_id: existingRzpOrder.id,
+                amount: MEMBERSHIP_AMOUNT_INR,
+                amount_paise: MEMBERSHIP_AMOUNT_PAISE,
+                currency: MEMBERSHIP_CURRENCY,
+                seller_id: sellerId,
+              });
+            }
+          }
+        } catch {
+          // If Razorpay check fails transiently, fall through to create a fresh order cleanly
+        }
+      }
+    }
+
     // Create a server-authoritative ₹999 (99900 paise INR) Razorpay order
     const receipt = `cb_pass_${sellerId.replace(/-/g, "").slice(0, 12)}_${Date.now()}`.slice(0, 40);
-    const basicAuth = btoa(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`);
 
     const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
       method: "POST",
@@ -171,7 +245,10 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    if (Number(rzpOrder.amount) !== MEMBERSHIP_AMOUNT_PAISE || String(rzpOrder.currency).toUpperCase() !== MEMBERSHIP_CURRENCY) {
+    if (
+      Number(rzpOrder.amount) !== MEMBERSHIP_AMOUNT_PAISE ||
+      String(rzpOrder.currency).toUpperCase() !== MEMBERSHIP_CURRENCY
+    ) {
       return jsonResponse(req, 502, {
         success: false,
         error: "Razorpay order amount/currency mismatch.",
@@ -222,6 +299,7 @@ Deno.serve(async (req: Request) => {
     // Return ONLY safe public fields (never RAZORPAY_KEY_SECRET)
     return jsonResponse(req, 200, {
       success: true,
+      reused_order: false,
       key_id: RAZORPAY_KEY_ID,
       order_id: rzpOrder.id,
       amount: MEMBERSHIP_AMOUNT_INR,

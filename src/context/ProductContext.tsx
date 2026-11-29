@@ -73,7 +73,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 const ProductContext = createContext<ProductContextType | undefined>(undefined);
 
 export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, profile, isAdmin } = useAuth();
+  const { user, profile, role, isAdmin } = useAuth();
   const [realProducts, setRealProducts] = useState<Product[]>([]);
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [sellerProducts, setSellerProducts] = useState<Product[]>([]);
@@ -380,8 +380,14 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return { success: false, error: 'Unauthorized: Seller login required' };
       }
 
-      // Hard enforcement: Sellers must hold an Active verified ₹999 Lifetime Membership before adding products
-      if (!isAdmin && profile?.subscription_status !== 'active') {
+      // Hard enforcement: Only verified active Sellers (₹999 Lifetime Membership) or Admin may list products
+      if (!isAdmin && role !== 'seller') {
+        const roleMsg = 'Only Seller accounts may create or list products. Affiliates can promote approved Marketplace products.';
+        showToast(roleMsg, 'error');
+        return { success: false, error: roleMsg };
+      }
+
+      if (!isAdmin && (profile?.status !== 'active' || profile?.subscription_status !== 'active')) {
         const lockMsg = 'Seller ₹999 Lifetime Pass verification is required before adding products.';
         showToast(lockMsg, 'error');
         return { success: false, error: lockMsg };
@@ -406,7 +412,7 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const desiredApproval: 'approved' | 'pending' | 'rejected' =
         isAdmin && productData.approvalStatus ? productData.approvalStatus : 'pending';
 
-      const baseRow: any = {
+      const fullRow = {
         seller_id: sellerId,
         title: productData.title.trim(),
         image_url: productData.image.trim(),
@@ -414,11 +420,7 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         description: productData.description.trim(),
         category: productData.category,
         original_url: cleanUrl,
-        status: productData.status || 'published'
-      };
-
-      const fullRow = {
-        ...baseRow,
+        status: productData.status || 'published',
         merchant_name: (productData.merchantName || 'Independent Creator').trim(),
         affiliate_url: cleanUrl,
         commission_rate: Number(productData.commissionRate ?? 40),
@@ -426,23 +428,16 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
         approval_status: desiredApproval
       };
 
-      let insertedData: any = null;
-      const { data, error } = await supabase
+      const { data: insertedData, error } = await supabase
         .from('products')
         .insert(fullRow)
         .select()
         .single();
 
-      if (error) {
-        console.warn('Full product insert warning, retrying with base schema:', error.message);
-        const retryRes = await supabase.from('products').insert(baseRow).select().single();
-        if (retryRes.error) {
-          showToast(`Failed to add product: ${retryRes.error.message}`, 'error');
-          return { success: false, error: retryRes.error.message };
-        }
-        insertedData = retryRes.data;
-      } else {
-        insertedData = data;
+      if (error || !insertedData) {
+        const errMsg = error?.message || 'Failed to add product';
+        showToast(`Failed to add product: ${errMsg}`, 'error');
+        return { success: false, error: errMsg };
       }
 
       const newProd = mapDbRowToProduct(insertedData);
@@ -476,6 +471,18 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     try {
+      if (!isAdmin && role !== 'seller') {
+        const roleMsg = 'Only Seller accounts may update products.';
+        showToast(roleMsg, 'error');
+        return { success: false, error: roleMsg };
+      }
+
+      if (!isAdmin && (profile?.status !== 'active' || profile?.subscription_status !== 'active')) {
+        const lockMsg = 'Active Seller ₹999 Lifetime Membership is required to update products.';
+        showToast(lockMsg, 'error');
+        return { success: false, error: lockMsg };
+      }
+
       if (updates.price !== undefined || updates.commissionRate !== undefined) {
         const existingProd =
           sellerProducts.find((p) => p.id === id) || allProducts.find((p) => p.id === id) || realProducts.find((p) => p.id === id);
@@ -521,19 +528,8 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const { error } = await supabase.from('products').update(dbUpdates).eq('id', id);
 
       if (error) {
-        const baseUpdates: any = { updated_at: new Date().toISOString() };
-        if (updates.title !== undefined) baseUpdates.title = updates.title.trim();
-        if (updates.price !== undefined) baseUpdates.price = Number(updates.price);
-        if (updates.description !== undefined) baseUpdates.description = updates.description.trim();
-        if (updates.category !== undefined) baseUpdates.category = updates.category;
-        if (updates.image !== undefined) baseUpdates.image_url = updates.image.trim();
-        if (updates.status !== undefined) baseUpdates.status = updates.status;
-
-        const retry = await supabase.from('products').update(baseUpdates).eq('id', id);
-        if (retry.error) {
-          showToast(`Failed to update product: ${retry.error.message}`, 'error');
-          return { success: false, error: retry.error.message };
-        }
+        showToast(`Failed to update product: ${error.message}`, 'error');
+        return { success: false, error: error.message };
       }
 
       setSellerProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates } : p)));
@@ -558,6 +554,12 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     try {
+      if (!isAdmin && role !== 'seller') {
+        const roleMsg = 'Only Seller accounts may delete their own products.';
+        showToast(roleMsg, 'error');
+        return { success: false, error: roleMsg };
+      }
+
       const { error } = await supabase.from('products').delete().eq('id', id);
 
       if (error) {

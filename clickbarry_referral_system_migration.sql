@@ -10,16 +10,16 @@
 --      deducted during referral calculation (it applies only on actual withdrawals).
 --    - Seller referrals pay 10% of actual seller_net_amount after affiliate
 --      commission and the 15% platform fee.
--- 2. Explicit RLS Cleanup & Zero-Trust Enforcement:
---    - Drops all legacy, permissive, and prior-phase policies explicitly on every
---      affected table without relying on direct system catalog queries, then
---      establishes clean, least-privilege policies preserving app behavior.
--- 3. Additive & Safe Constraint Inspection:
+-- 2. Surgical RLS Hardening & Existing Policy Preservation:
+--    - Preserves all non-conflicting existing ClickBarry RLS policies across every table.
+--    - Drops and replaces ONLY specifically identified conflicting/permissive policies
+--      (with zero blanket dynamic loops and zero system catalog queries).
+-- 3. Additive & Non-Destructive Constraint Inspection:
 --    - Inspects information_schema.table_constraints and information_schema.check_constraints
---      before altering targeted status/entry_type/event_type checks; preserves
---      unrelated constraints (chk_ledger_amount_positive, chk_wallet_earnings_positive,
---      chk_wallet_reserved_positive, chk_withdrawal_amount_positive,
---      products_status_check, products_commission_rate_range_check, etc.).
+--      and NEVER executes DROP CONSTRAINT (dynamic or static).
+--    - Preserves products_status_check and all existing constraints intact; if any existing
+--      constraint conflicts with required schema values, raises an exception and stops.
+--    - Adds a named constraint only when its exact constraint name and equivalent check are missing.
 -- 4. Website Settings Preservation:
 --    - Uses ON CONFLICT (id) DO NOTHING so admin-configured values (especially
 --      referral_revenue_basis, platform_fee_percentage, withdrawal_fee_percentage)
@@ -178,7 +178,8 @@ CREATE INDEX IF NOT EXISTS idx_profiles_referred_by
   ON public.profiles (referred_by)
   WHERE referred_by IS NOT NULL;
 
--- Inspect existing information_schema.table_constraints and information_schema.check_constraints on profiles before modifying targeted checks only
+-- Inspect existing information_schema.table_constraints and information_schema.check_constraints on profiles.
+-- NEVER drops any existing constraint; aborts and reports if an existing constraint conflicts.
 DO $$
 DECLARE
   v_con RECORD;
@@ -187,13 +188,6 @@ DECLARE
   v_has_sub_check BOOLEAN := false;
   v_has_role_check BOOLEAN := false;
 BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.table_constraints
-    WHERE table_schema = 'public' AND table_name = 'profiles' AND constraint_name = 'profiles_no_self_referral_check'
-  ) THEN
-    v_has_self_ref := true;
-  END IF;
-
   FOR v_con IN
     SELECT
       tc.constraint_name AS conname,
@@ -211,30 +205,48 @@ BEGIN
     v_def := COALESCE(v_con.def, '');
 
     IF v_con.conname = 'profiles_no_self_referral_check' OR v_def ~* 'referred_by\s*<>\s*id' THEN
-      v_has_self_ref := true;
-    END IF;
-
-    -- Inspect targeted subscription_status check; upgrade only if missing 'failed' or 'refunded'
-    IF v_def ~* '\ysubscription_status\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\yreferred_by\y'
-       AND v_def !~* '\yrole\y' THEN
-      IF v_def ILIKE '%failed%' AND v_def ILIKE '%refunded%' THEN
-        v_has_sub_check := true;
+      IF v_def ~* 'referred_by\s*<>\s*id' THEN
+        v_has_self_ref := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.profiles: existing constraint "%" (%) conflicts with required self-referral check (referred_by IS NULL OR referred_by <> id). Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
 
-    -- Inspect targeted role check; upgrade only if missing 'seller' or 'affiliate' or 'admin'
-    IF v_def ~* '\yrole\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\ysubscription_status\y'
-       AND v_def !~* '\yreferred_by\y' THEN
+    -- Inspect subscription_status check; abort and report conflict if incompatible
+    IF v_con.conname = 'profiles_subscription_status_check'
+       OR (
+         v_def ~* '\ysubscription_status\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\yreferred_by\y'
+         AND v_def !~* '\yrole\y'
+       ) THEN
+      IF v_def ILIKE '%none%'
+         AND v_def ILIKE '%active%'
+         AND v_def ILIKE '%pending%'
+         AND v_def ILIKE '%failed%'
+         AND v_def ILIKE '%refunded%'
+         AND v_def ILIKE '%expired%' THEN
+        v_has_sub_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.profiles: existing constraint "%" (%) does not allow all required subscription_status values (none, active, pending, failed, refunded, expired). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
+      END IF;
+    END IF;
+
+    -- Inspect role check; abort and report conflict if incompatible
+    IF v_con.conname = 'chk_profiles_role_valid'
+       OR (
+         v_def ~* '\yrole\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\ysubscription_status\y'
+         AND v_def !~* '\yreferred_by\y'
+       ) THEN
       IF v_def ILIKE '%affiliate%' AND v_def ILIKE '%seller%' AND v_def ILIKE '%admin%' THEN
         v_has_role_check := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.profiles: existing constraint "%" (%) does not allow all required role values (affiliate, seller, admin). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
   END LOOP;
@@ -412,33 +424,15 @@ ALTER TABLE public.products
 ALTER TABLE public.products
   ALTER COLUMN approval_status SET DEFAULT 'pending';
 
--- Safely ensure products approval_status and status checks exist using information_schema.table_constraints
--- Never drops, deletes, or recreates an existing products_status_check constraint
+-- Safely ensure products approval_status and status checks exist using information_schema.table_constraints.
+-- Preserves products_status_check and all existing constraints intact; stops and reports if any conflict exists.
 DO $$
 DECLARE
   v_con RECORD;
   v_def TEXT;
   v_has_approval_check BOOLEAN := false;
   v_has_status_check BOOLEAN := false;
-  v_status_constraint_exists BOOLEAN := false;
-  v_approval_constraint_exists BOOLEAN := false;
 BEGIN
-  SELECT EXISTS (
-    SELECT 1
-    FROM information_schema.table_constraints
-    WHERE table_schema = 'public'
-      AND table_name = 'products'
-      AND constraint_name = 'products_status_check'
-  ) INTO v_status_constraint_exists;
-
-  SELECT EXISTS (
-    SELECT 1
-    FROM information_schema.table_constraints
-    WHERE table_schema = 'public'
-      AND table_name = 'products'
-      AND constraint_name = 'products_approval_status_check'
-  ) INTO v_approval_constraint_exists;
-
   FOR v_con IN
     SELECT
       tc.constraint_name AS conname,
@@ -454,13 +448,18 @@ BEGIN
       AND cc.check_clause !~* '^\s*\(?[a-zA-Z0-9_"]+\s+IS\s+NOT\s+NULL\)?\s*$'
   LOOP
     v_def := COALESCE(v_con.def, '');
-    IF v_def ~* '\yapproval_status\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\ycommission_rate\y' THEN
+
+    IF v_con.conname = 'products_approval_status_check'
+       OR (
+         v_def ~* '\yapproval_status\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\ycommission_rate\y'
+       ) THEN
       IF v_def ILIKE '%approved%' AND v_def ILIKE '%pending%' AND v_def ILIKE '%rejected%' THEN
         v_has_approval_check := true;
-      ELSIF NOT v_approval_constraint_exists OR v_con.conname <> 'products_approval_status_check' THEN
-        EXECUTE format('ALTER TABLE public.products DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.products: existing constraint "%" (%) does not allow all required approval_status values (approved, pending, rejected). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
 
@@ -471,8 +470,11 @@ BEGIN
          AND v_def !~* '\yapproval_status\y'
          AND v_def !~* '\yprice\y'
        ) THEN
-      IF v_con.conname = 'products_status_check' OR (v_def ILIKE '%draft%' AND v_def ILIKE '%published%') THEN
+      IF v_def ILIKE '%draft%' AND v_def ILIKE '%published%' THEN
         v_has_status_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.products: existing constraint "%" (%) conflicts with required status values (draft, published). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
   END LOOP;
@@ -494,7 +496,13 @@ BEGIN
     END;
   END IF;
 
-  IF NOT v_status_constraint_exists AND NOT v_has_status_check THEN
+  IF NOT v_has_status_check AND NOT EXISTS (
+    SELECT 1
+    FROM information_schema.table_constraints
+    WHERE table_schema = 'public'
+      AND table_name = 'products'
+      AND constraint_name = 'products_status_check'
+  ) THEN
     ALTER TABLE public.products
       ADD CONSTRAINT products_status_check
       CHECK (status IN ('draft', 'published')) NOT VALID;
@@ -535,14 +543,21 @@ ALTER TABLE public.affiliate_wallets
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
--- Add missing wallet balance checks additively without touching existing constraints
+-- Inspect affiliate_wallets constraints safely; NEVER drops existing constraints.
+-- Adds missing non-negative balance checks only when both the exact named constraint and equivalent check are missing.
 DO $$
+DECLARE
+  v_con RECORD;
+  v_def TEXT;
+  v_has_earnings_check BOOLEAN := false;
+  v_has_reserved_check BOOLEAN := false;
+  v_has_deficit_check BOOLEAN := false;
+  v_has_reversed_check BOOLEAN := false;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM information_schema.table_constraints
-    WHERE table_schema = 'public' AND table_name = 'affiliate_wallets' AND constraint_name = 'chk_wallet_earnings_positive'
-  ) AND NOT EXISTS (
-    SELECT 1
+  FOR v_con IN
+    SELECT
+      tc.constraint_name AS conname,
+      cc.check_clause AS def
     FROM information_schema.table_constraints tc
     JOIN information_schema.check_constraints cc
       ON cc.constraint_schema = tc.constraint_schema
@@ -550,7 +565,55 @@ BEGIN
     WHERE tc.table_schema = 'public'
       AND tc.table_name = 'affiliate_wallets'
       AND tc.constraint_type = 'CHECK'
-      AND cc.check_clause ~* 'total_approved_earnings\s*>=\s*\(?0'
+      AND tc.constraint_name !~ '_not_null$'
+      AND cc.check_clause !~* '^\s*\(?[a-zA-Z0-9_"]+\s+IS\s+NOT\s+NULL\)?\s*$'
+  LOOP
+    v_def := COALESCE(v_con.def, '');
+
+    IF v_con.conname = 'chk_wallet_earnings_positive'
+       OR (v_def ~* '\ytotal_approved_earnings\y' AND v_def ~* '(>=|>|<|=)') THEN
+      IF v_def ~* 'total_approved_earnings\s*>=\s*\(?0' THEN
+        v_has_earnings_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.affiliate_wallets: existing constraint "%" (%) conflicts with total_approved_earnings >= 0. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
+    END IF;
+
+    IF v_con.conname = 'chk_wallet_reserved_positive'
+       OR (v_def ~* '\yreserved_balance\y' AND v_def ~* '(>=|>|<|=)') THEN
+      IF v_def ~* 'reserved_balance\s*>=\s*\(?0' THEN
+        v_has_reserved_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.affiliate_wallets: existing constraint "%" (%) conflicts with reserved_balance >= 0. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
+    END IF;
+
+    IF v_con.conname = 'chk_wallet_clawback_deficit_non_negative'
+       OR (v_def ~* '\yclawback_deficit_balance\y' AND v_def ~* '(>=|>|<|=)') THEN
+      IF v_def ~* 'clawback_deficit_balance\s*>=\s*\(?0' THEN
+        v_has_deficit_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.affiliate_wallets: existing constraint "%" (%) conflicts with clawback_deficit_balance >= 0. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
+    END IF;
+
+    IF v_con.conname = 'chk_wallet_total_reversed_non_negative'
+       OR (v_def ~* '\ytotal_reversed_amount\y' AND v_def ~* '(>=|>|<|=)') THEN
+      IF v_def ~* 'total_reversed_amount\s*>=\s*\(?0' THEN
+        v_has_reversed_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.affiliate_wallets: existing constraint "%" (%) conflicts with total_reversed_amount >= 0. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
+    END IF;
+  END LOOP;
+
+  IF NOT v_has_earnings_check AND NOT EXISTS (
+    SELECT 1 FROM information_schema.table_constraints
+    WHERE table_schema = 'public' AND table_name = 'affiliate_wallets' AND constraint_name = 'chk_wallet_earnings_positive'
   ) THEN
     ALTER TABLE public.affiliate_wallets
       ADD CONSTRAINT chk_wallet_earnings_positive CHECK (total_approved_earnings >= 0) NOT VALID;
@@ -561,19 +624,9 @@ BEGIN
     END;
   END IF;
 
-  IF NOT EXISTS (
+  IF NOT v_has_reserved_check AND NOT EXISTS (
     SELECT 1 FROM information_schema.table_constraints
     WHERE table_schema = 'public' AND table_name = 'affiliate_wallets' AND constraint_name = 'chk_wallet_reserved_positive'
-  ) AND NOT EXISTS (
-    SELECT 1
-    FROM information_schema.table_constraints tc
-    JOIN information_schema.check_constraints cc
-      ON cc.constraint_schema = tc.constraint_schema
-     AND cc.constraint_name = tc.constraint_name
-    WHERE tc.table_schema = 'public'
-      AND tc.table_name = 'affiliate_wallets'
-      AND tc.constraint_type = 'CHECK'
-      AND cc.check_clause ~* 'reserved_balance\s*>=\s*\(?0'
   ) THEN
     ALTER TABLE public.affiliate_wallets
       ADD CONSTRAINT chk_wallet_reserved_positive CHECK (reserved_balance >= 0) NOT VALID;
@@ -584,7 +637,7 @@ BEGIN
     END;
   END IF;
 
-  IF NOT EXISTS (
+  IF NOT v_has_deficit_check AND NOT EXISTS (
     SELECT 1 FROM information_schema.table_constraints
     WHERE table_schema = 'public' AND table_name = 'affiliate_wallets' AND constraint_name = 'chk_wallet_clawback_deficit_non_negative'
   ) THEN
@@ -597,7 +650,7 @@ BEGIN
     END;
   END IF;
 
-  IF NOT EXISTS (
+  IF NOT v_has_reversed_check AND NOT EXISTS (
     SELECT 1 FROM information_schema.table_constraints
     WHERE table_schema = 'public' AND table_name = 'affiliate_wallets' AND constraint_name = 'chk_wallet_total_reversed_non_negative'
   ) THEN
@@ -637,7 +690,8 @@ ALTER TABLE public.wallet_ledger
   ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
--- Inspect wallet_ledger constraints safely; preserve chk_ledger_amount_positive and unrelated checks
+-- Inspect wallet_ledger constraints safely; NEVER drops existing constraints.
+-- Preserves chk_ledger_amount_positive and unrelated checks; stops and reports if an existing entry_type check conflicts.
 DO $$
 DECLARE
   v_con RECORD;
@@ -663,19 +717,31 @@ BEGIN
 
     IF v_con.conname = 'chk_ledger_amount_positive'
        OR (v_def ~* '\yamount\y' AND v_def ~* '(>|<|=)' AND v_def !~* '\yentry_type\y') THEN
-      v_has_amount_check := true;
+      IF v_def ~* '\yamount\y\s*>\s*\(?0' THEN
+        v_has_amount_check := true;
+      ELSIF v_con.conname = 'chk_ledger_amount_positive' THEN
+        RAISE EXCEPTION 'Constraint conflict on public.wallet_ledger: existing constraint "%" (%) conflicts with required amount > 0 check. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
     END IF;
 
-    -- Replace ONLY targeted entry_type check if it lacks 'commission_reversed'
-    IF v_def ~* '\yentry_type\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\yamount\y' THEN
-      IF v_def ILIKE '%commission_reversed%'
-         AND v_def ILIKE '%commission_approved%'
-         AND v_def ILIKE '%withdrawal_reserved%' THEN
+    IF v_con.conname = 'wallet_ledger_entry_type_check'
+       OR (
+         v_def ~* '\yentry_type\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\yamount\y'
+       ) THEN
+      IF v_def ILIKE '%commission_approved%'
+         AND v_def ILIKE '%commission_pending%'
+         AND v_def ILIKE '%commission_reversed%'
+         AND v_def ILIKE '%withdrawal_reserved%'
+         AND v_def ILIKE '%withdrawal_released%'
+         AND v_def ILIKE '%withdrawal_paid%'
+         AND v_def ILIKE '%admin_adjustment%' THEN
         v_has_entry_type_check := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.wallet_ledger DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.wallet_ledger: existing constraint "%" (%) does not allow all required entry_type values (including commission_reversed). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
   END LOOP;
@@ -842,7 +908,8 @@ BEGIN
   END IF;
 END $$;
 
--- Inspect seller_membership_payments constraints safely; preserve amount/unrelated checks
+-- Inspect seller_membership_payments constraints safely; NEVER drops existing constraints.
+-- Stops and reports any conflicting status or amount_paise constraint instead of dropping/replacing it.
 DO $$
 DECLARE
   v_con RECORD;
@@ -866,19 +933,34 @@ BEGIN
   LOOP
     v_def := COALESCE(v_con.def, '');
 
-    IF v_def ~* '\yamount_paise\y' AND v_def ~* '(=|>=|>)' AND v_def !~* '\ystatus\y' THEN
-      v_has_paise_check := true;
+    IF v_con.conname = 'seller_membership_payments_amount_paise_check'
+       OR (v_def ~* '\yamount_paise\y' AND v_def ~* '(=|>=|>)' AND v_def !~* '\ystatus\y') THEN
+      IF v_def ~* 'amount_paise\s*=\s*\(?99900' THEN
+        v_has_paise_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.seller_membership_payments: existing constraint "%" (%) conflicts with required amount_paise = 99900 check. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
     END IF;
 
-    -- Replace ONLY a single-purpose status check if it lacks Razorpay lifecycle states
-    IF v_def ~* '\ystatus\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\yamount\y'
-       AND v_def !~* '\ysignature_verified\y' THEN
-      IF v_def ILIKE '%captured%' AND v_def ILIKE '%authorized%' AND v_def ILIKE '%created%' THEN
+    IF v_con.conname = 'seller_membership_payments_status_check'
+       OR (
+         v_def ~* '\ystatus\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\yamount\y'
+         AND v_def !~* '\ysignature_verified\y'
+       ) THEN
+      IF v_def ILIKE '%created%'
+         AND v_def ILIKE '%pending%'
+         AND v_def ILIKE '%authorized%'
+         AND v_def ILIKE '%captured%'
+         AND v_def ILIKE '%failed%'
+         AND v_def ILIKE '%cancelled%'
+         AND v_def ILIKE '%refunded%' THEN
         v_has_status_check := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.seller_membership_payments DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.seller_membership_payments: existing constraint "%" (%) does not allow all required Razorpay status values (created, pending, authorized, captured, failed, cancelled, refunded). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
   END LOOP;
@@ -999,6 +1081,8 @@ ALTER TABLE public.commission_records
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+-- Inspect commission_records constraints safely; NEVER drops existing constraints.
+-- Stops and reports any conflict instead of dropping or replacing existing CHECK constraints.
 DO $$
 DECLARE
   v_con RECORD;
@@ -1022,25 +1106,43 @@ BEGIN
       AND cc.check_clause !~* '^\s*\(?[a-zA-Z0-9_"]+\s+IS\s+NOT\s+NULL\)?\s*$'
   LOOP
     v_def := COALESCE(v_con.def, '');
-    IF v_def ~* '\ystatus\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\ysale_amount\y'
-       AND v_def !~* '\ycommission_amount\y' THEN
-      IF v_def ILIKE '%verified%' AND v_def ILIKE '%disputed%' AND v_def ILIKE '%rejected%' THEN
+    IF v_con.conname = 'commission_records_status_check'
+       OR (
+         v_def ~* '\ystatus\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\ysale_amount\y'
+         AND v_def !~* '\ycommission_amount\y'
+       ) THEN
+      IF v_def ILIKE '%pending%'
+         AND v_def ILIKE '%verified%'
+         AND v_def ILIKE '%paid%'
+         AND v_def ILIKE '%disputed%'
+         AND v_def ILIKE '%rejected%' THEN
         v_has_status_check := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.commission_records DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.commission_records: existing constraint "%" (%) does not allow all required status values (pending, verified, paid, disputed, rejected). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
 
     IF v_con.conname = 'commission_records_sale_amount_positive'
-       OR v_def ~* 'sale_amount\s*>\s*\(?0' THEN
-      v_has_sale_amt_check := true;
+       OR (v_def ~* '\ysale_amount\y\s*>\s*\(?0' AND v_def !~* '\ycommission_amount\y') THEN
+      IF v_def ~* 'sale_amount\s*>\s*\(?0' THEN
+        v_has_sale_amt_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.commission_records: existing constraint "%" (%) conflicts with required sale_amount > 0 check. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
     END IF;
 
     IF v_con.conname = 'commission_records_commission_amount_valid'
        OR v_def ~* '\(?commission_amount\)?\s*<=\s*\(?sale_amount\)?' THEN
-      v_has_comm_amt_check := true;
+      IF v_def ~* '\(?commission_amount\)?\s*<=\s*\(?sale_amount\)?' THEN
+        v_has_comm_amt_check := true;
+      ELSE
+        RAISE EXCEPTION 'Constraint conflict on public.commission_records: existing constraint "%" (%) conflicts with required commission_amount > 0 AND commission_amount <= sale_amount check. Migration stopped without dropping any constraint.',
+          v_con.conname, v_def;
+      END IF;
     END IF;
   END LOOP;
 
@@ -1125,6 +1227,8 @@ ALTER TABLE public.sales
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+-- Inspect sales constraints safely; NEVER drops existing constraints.
+-- Stops and reports any conflict instead of dropping or replacing existing CHECK constraints.
 DO $$
 DECLARE
   v_con RECORD;
@@ -1146,14 +1250,18 @@ BEGIN
       AND cc.check_clause !~* '^\s*\(?[a-zA-Z0-9_"]+\s+IS\s+NOT\s+NULL\)?\s*$'
   LOOP
     v_def := COALESCE(v_con.def, '');
-    IF v_def ~* '\ystatus\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\ysale_amount\y'
-       AND v_def !~* '\yseller_net_amount\y' THEN
+    IF v_con.conname = 'sales_status_check'
+       OR (
+         v_def ~* '\ystatus\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\ysale_amount\y'
+         AND v_def !~* '\yseller_net_amount\y'
+       ) THEN
       IF v_def ILIKE '%pending%' AND v_def ILIKE '%verified%' AND v_def ILIKE '%refunded%' AND v_def ILIKE '%disputed%' THEN
         v_has_status_check := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.sales DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.sales: existing constraint "%" (%) does not allow all required status values (pending, verified, refunded, disputed). Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
   END LOOP;
@@ -1312,7 +1420,8 @@ ALTER TABLE public.referral_fraud_logs
   ADD COLUMN IF NOT EXISTS resolved BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS resolved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL;
 
--- Inspect fraud log event_type check safely without dropping unrelated constraints
+-- Inspect fraud log event_type check safely; NEVER drops existing constraints.
+-- Stops and reports any conflict instead of dropping or replacing existing CHECK constraints.
 DO $$
 DECLARE
   v_con RECORD;
@@ -1334,16 +1443,28 @@ BEGIN
       AND cc.check_clause !~* '^\s*\(?[a-zA-Z0-9_"]+\s+IS\s+NOT\s+NULL\)?\s*$'
   LOOP
     v_def := COALESCE(v_con.def, '');
-    IF v_def ~* '\yevent_type\y'
-       AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
-       AND v_def !~* '\yseverity\y' THEN
-      IF v_def ILIKE '%unverified_payment_blocked%'
+    IF v_con.conname = 'referral_fraud_logs_event_type_check'
+       OR (
+         v_def ~* '\yevent_type\y'
+         AND v_def ~* '(=|\yIN\y|\yANY\y|\yARRAY\y)'
+         AND v_def !~* '\yseverity\y'
+       ) THEN
+      IF v_def ILIKE '%self_referral_blocked%'
+         AND v_def ILIKE '%duplicate_referral_blocked%'
+         AND v_def ILIKE '%immutable_referrer_tamper%'
+         AND v_def ILIKE '%invalid_referral_code%'
+         AND v_def ILIKE '%suspended_referrer_blocked%'
+         AND v_def ILIKE '%commission_reversed%'
+         AND v_def ILIKE '%referral_blocked_by_admin%'
+         AND v_def ILIKE '%rapid_referral_anomaly%'
+         AND v_def ILIKE '%unverified_payment_blocked%'
          AND v_def ILIKE '%payment_ownership_mismatch%'
          AND v_def ILIKE '%duplicate_membership_activation_blocked%'
          AND v_def ILIKE '%wallet_accounting_discrepancy%' THEN
         v_has_event_check := true;
       ELSE
-        EXECUTE format('ALTER TABLE public.referral_fraud_logs DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+        RAISE EXCEPTION 'Constraint conflict on public.referral_fraud_logs: existing constraint "%" (%) does not allow all 12 required event_type values. Migration stopped without dropping or replacing any constraint.',
+          v_con.conname, v_def;
       END IF;
     END IF;
   END LOOP;
@@ -2868,11 +2989,10 @@ GRANT EXECUTE ON FUNCTION public.reverse_seller_referral_bonus(UUID, TEXT) TO se
 --    Invoked STRICTLY by a trusted Supabase Edge Function (service_role) AFTER
 --    HMAC-SHA256 verification using RAZORPAY_KEY_SECRET.
 --    Never accepts a client-provided signature_verified boolean.
+--    Drops only the retired 11-argument overload (which accepted a BOOLEAN flag) so PostgREST
+--    cannot resolve an insecure overload; the active 12-argument function uses CREATE OR REPLACE.
 DROP FUNCTION IF EXISTS public.verify_razorpay_seller_membership(
   UUID, TEXT, TEXT, TEXT, BOOLEAN, TEXT, NUMERIC, TEXT, TEXT, TEXT, JSONB
-);
-DROP FUNCTION IF EXISTS public.verify_razorpay_seller_membership(
-  UUID, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, JSONB
 );
 
 CREATE OR REPLACE FUNCTION public.verify_razorpay_seller_membership(
@@ -2915,8 +3035,10 @@ DECLARE
 BEGIN
   IF NOT (
     session_user IN ('postgres', 'supabase_admin')
-    OR current_user = 'service_role'
-    OR COALESCE(auth.role(), '') = 'service_role'
+    OR (
+      auth.uid() IS NULL
+      AND (current_user = 'service_role' OR COALESCE(auth.role(), '') = 'service_role')
+    )
   ) THEN
     RETURN jsonb_build_object('success', false, 'error', 'Unauthorized: service_role Edge Function required');
   END IF;
@@ -3022,10 +3144,10 @@ BEGIN
     INSERT INTO public.referral_fraud_logs (user_id, event_type, severity, details, metadata)
     VALUES (
       p_seller_id, 'payment_ownership_mismatch', 'critical',
-      'Blocked Razorpay order reuse: order belongs to another seller.',
-      jsonb_build_object('order_id', v_order_id, 'order_owner', v_order_row.seller_id, 'claimed_seller', p_seller_id)
+      'Blocked Razorpay order verification: order belongs to another seller, amount/currency mismatches ₹999 INR, or order was refunded.',
+      jsonb_build_object('order_id', v_order_id, 'order_owner', v_order_row.seller_id, 'claimed_seller', p_seller_id, 'order_status', v_order_row.status)
     );
-    RETURN jsonb_build_object('success', false, 'error', 'Razorpay order ownership mismatch');
+    RETURN jsonb_build_object('success', false, 'error', 'Razorpay order ownership or state mismatch');
   END IF;
 
   SELECT * INTO v_pay_row
@@ -4557,246 +4679,122 @@ CREATE TRIGGER trg_prevent_razorpay_tx_tampering
   EXECUTE FUNCTION public.prevent_razorpay_tx_tampering();
 
 -- ------------------------------------------------------------------------------
--- 11. EXPLICIT RLS CLEANUP & STRICT ZERO-TRUST RLS ON ALL AFFECTED TABLES
+-- 11. SURGICAL RLS HARDENING (PRESERVES EXISTING POLICIES; NO BLANKET DELETION)
 -- ------------------------------------------------------------------------------
--- Explicitly enables RLS and drops all known legacy, permissive, and current
--- policies across all sensitive/financial/referral tables (without querying
--- system catalog tables), then installs clean, minimal, documented policies.
-DO $$
-DECLARE
-  v_tbl TEXT;
-  v_pol_name TEXT;
-  v_tables TEXT[] := ARRAY[
-    'admin_users',
-    'profiles',
-    'website_settings',
-    'payout_settings',
-    'admin_audit_logs',
-    'affiliate_wallets',
-    'wallet_ledger',
-    'withdrawal_requests',
-    'platform_fees',
-    'commission_records',
-    'sales',
-    'seller_membership_payments',
-    'razorpay_transactions',
-    'referrals',
-    'referral_commissions',
-    'referral_fraud_logs'
-  ];
-  v_common_permissive_policies TEXT[] := ARRAY[
-    'Enable read access for all users',
-    'Enable insert for all users',
-    'Enable update for all users',
-    'Enable delete for all users',
-    'Enable all access for all users',
-    'Enable insert for authenticated users only',
-    'Enable read access for authenticated users',
-    'Enable update for authenticated users',
-    'Enable delete for authenticated users',
-    'Public access',
-    'Allow all'
-  ];
-BEGIN
-  FOREACH v_tbl IN ARRAY v_tables LOOP
-    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_tbl);
-    FOREACH v_pol_name IN ARRAY v_common_permissive_policies LOOP
-      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_pol_name, v_tbl);
-    END LOOP;
-  END LOOP;
-END $$;
+-- Ensures RLS is enabled on all affected tables and ONLY drops/replaces specific
+-- identified conflicting or overly permissive policies from earlier phases, while
+-- preserving all legitimate existing ClickBarry policies intact.
 
-DROP POLICY IF EXISTS "Admins can view admin_users" ON public.admin_users;
-DROP POLICY IF EXISTS "Only configured super admin reads admin_users" ON public.admin_users;
-DROP POLICY IF EXISTS "Block client inserts on admin_users" ON public.admin_users;
-DROP POLICY IF EXISTS "Block client updates on admin_users" ON public.admin_users;
-DROP POLICY IF EXISTS "Block client deletes on admin_users" ON public.admin_users;
-
-DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
-DROP POLICY IF EXISTS "Users can insert own profile" ON public.profiles;
-DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
-DROP POLICY IF EXISTS "Admins view all profiles" ON public.profiles;
-DROP POLICY IF EXISTS "Admins update all profiles" ON public.profiles;
-DROP POLICY IF EXISTS "Public profiles are viewable by everyone" ON public.profiles;
-DROP POLICY IF EXISTS "Users can insert their own profile." ON public.profiles;
-DROP POLICY IF EXISTS "Users can update own profile." ON public.profiles;
-DROP POLICY IF EXISTS "Users read own profile or admin reads all" ON public.profiles;
-DROP POLICY IF EXISTS "Users insert own profile or admin inserts" ON public.profiles;
-DROP POLICY IF EXISTS "Users update own profile or admin updates" ON public.profiles;
-DROP POLICY IF EXISTS "Only admin deletes profiles" ON public.profiles;
-
-DROP POLICY IF EXISTS "Anyone can view website settings" ON public.website_settings;
-DROP POLICY IF EXISTS "Admins can update website settings" ON public.website_settings;
-DROP POLICY IF EXISTS "Only admin inserts website settings" ON public.website_settings;
-DROP POLICY IF EXISTS "Only admin updates website settings" ON public.website_settings;
-DROP POLICY IF EXISTS "Only admin deletes website settings" ON public.website_settings;
-
-DROP POLICY IF EXISTS "Public read payout_settings" ON public.payout_settings;
-DROP POLICY IF EXISTS "Admins update payout_settings" ON public.payout_settings;
-DROP POLICY IF EXISTS "Only admin inserts payout_settings" ON public.payout_settings;
-DROP POLICY IF EXISTS "Only admin updates payout_settings" ON public.payout_settings;
-DROP POLICY IF EXISTS "Only admin deletes payout_settings" ON public.payout_settings;
-
-DROP POLICY IF EXISTS "Admins can view audit logs" ON public.admin_audit_logs;
-DROP POLICY IF EXISTS "Admins can insert audit logs" ON public.admin_audit_logs;
-
-DROP POLICY IF EXISTS "Affiliates view own wallet" ON public.affiliate_wallets;
-
-DROP POLICY IF EXISTS "Affiliates view own ledger" ON public.wallet_ledger;
-DROP POLICY IF EXISTS "Users insert matching withdrawal reservation or admin" ON public.wallet_ledger;
-
-DROP POLICY IF EXISTS "Affiliates view own withdrawal requests" ON public.withdrawal_requests;
-DROP POLICY IF EXISTS "Affiliates create withdrawal requests" ON public.withdrawal_requests;
-DROP POLICY IF EXISTS "Affiliates create own pending withdrawal requests" ON public.withdrawal_requests;
-DROP POLICY IF EXISTS "Admins manage withdrawal requests" ON public.withdrawal_requests;
-DROP POLICY IF EXISTS "Block deleting withdrawal requests" ON public.withdrawal_requests;
-
-DROP POLICY IF EXISTS "Users read own platform fee entries" ON public.platform_fees;
-DROP POLICY IF EXISTS "Users insert withdrawal fee record on own request" ON public.platform_fees;
-DROP POLICY IF EXISTS "Admin manages platform fees" ON public.platform_fees;
-
-DROP POLICY IF EXISTS "Affiliates view own commissions" ON public.commission_records;
-DROP POLICY IF EXISTS "Sellers and admins view commissions" ON public.commission_records;
-DROP POLICY IF EXISTS "Sellers insert commission records" ON public.commission_records;
-DROP POLICY IF EXISTS "Admins or sellers insert commission records" ON public.commission_records;
-DROP POLICY IF EXISTS "Affiliates sellers and admins view commissions" ON public.commission_records;
-DROP POLICY IF EXISTS "Only admin inserts commission records" ON public.commission_records;
-DROP POLICY IF EXISTS "Admins update commission records" ON public.commission_records;
-DROP POLICY IF EXISTS "Admins delete commission records" ON public.commission_records;
-
-DROP POLICY IF EXISTS "Sales read own or admin" ON public.sales;
-DROP POLICY IF EXISTS "Admin manages sales" ON public.sales;
-
-DROP POLICY IF EXISTS "Sellers can view own membership payments" ON public.seller_membership_payments;
-DROP POLICY IF EXISTS "Sellers can create payment intent" ON public.seller_membership_payments;
-DROP POLICY IF EXISTS "Admins manage membership payments" ON public.seller_membership_payments;
-DROP POLICY IF EXISTS "Sellers view own membership payments" ON public.seller_membership_payments;
-DROP POLICY IF EXISTS "Sellers create unverified Razorpay payment intent" ON public.seller_membership_payments;
-
-DROP POLICY IF EXISTS "Sellers view own razorpay transactions" ON public.razorpay_transactions;
-
-DROP POLICY IF EXISTS "Referrer and referred read own referrals" ON public.referrals;
-DROP POLICY IF EXISTS "Admin manages referrals" ON public.referrals;
-
-DROP POLICY IF EXISTS "Users read own referral commissions" ON public.referral_commissions;
-DROP POLICY IF EXISTS "Admin manages referral commissions" ON public.referral_commissions;
-
-DROP POLICY IF EXISTS "Admins read and update referral fraud logs" ON public.referral_fraud_logs;
-DROP POLICY IF EXISTS "Admins update referral fraud logs" ON public.referral_fraud_logs;
-DROP POLICY IF EXISTS "Admins delete referral fraud logs" ON public.referral_fraud_logs;
-DROP POLICY IF EXISTS "Authenticated log own blocked referral attempt" ON public.referral_fraud_logs;
+ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.website_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payout_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.affiliate_wallets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.wallet_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.withdrawal_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_fees ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.commission_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.seller_membership_payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.razorpay_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referrals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referral_commissions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referral_fraud_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 
 -- 11.1 ADMIN_USERS RLS
+-- Replace Phase 5 "Admins can view admin_users" (allowed auth.uid() = id for any seeded row)
+-- so ONLY the explicitly configured email-confirmed Super Admin (public.is_admin()) can read admin_users.
+DROP POLICY IF EXISTS "Admins can view admin_users" ON public.admin_users;
+DROP POLICY IF EXISTS "Only configured super admin reads admin_users" ON public.admin_users;
 CREATE POLICY "Only configured super admin reads admin_users"
   ON public.admin_users
   FOR SELECT
   USING (public.is_admin());
 
+DROP POLICY IF EXISTS "Block client inserts on admin_users" ON public.admin_users;
 CREATE POLICY "Block client inserts on admin_users"
   ON public.admin_users
   FOR INSERT
   WITH CHECK (false);
 
+DROP POLICY IF EXISTS "Block client updates on admin_users" ON public.admin_users;
 CREATE POLICY "Block client updates on admin_users"
   ON public.admin_users
   FOR UPDATE
   USING (false)
   WITH CHECK (false);
 
+DROP POLICY IF EXISTS "Block client deletes on admin_users" ON public.admin_users;
 CREATE POLICY "Block client deletes on admin_users"
   ON public.admin_users
   FOR DELETE
   USING (false);
 
--- 11.2 PROFILES RLS (Owner + Super Admin; protect_profile_privileges trigger guards fields)
-CREATE POLICY "Users read own profile or admin reads all"
+-- 11.2 PROFILES RLS
+-- Preserves existing Phase 3 policies:
+--   "Users can view own profile", "Users can insert own profile", "Users can update own profile".
+-- Idempotently ensures Phase 8 Admin policies + Admin-only DELETE protection.
+DROP POLICY IF EXISTS "Admins view all profiles" ON public.profiles;
+CREATE POLICY "Admins view all profiles"
   ON public.profiles
   FOR SELECT
-  USING (auth.uid() = id OR public.is_admin());
+  USING (public.is_admin() OR auth.uid() = id);
 
-CREATE POLICY "Users insert own profile or admin inserts"
-  ON public.profiles
-  FOR INSERT
-  WITH CHECK (auth.uid() = id OR public.is_admin());
-
-CREATE POLICY "Users update own profile or admin updates"
+DROP POLICY IF EXISTS "Admins update all profiles" ON public.profiles;
+CREATE POLICY "Admins update all profiles"
   ON public.profiles
   FOR UPDATE
-  USING (auth.uid() = id OR public.is_admin())
-  WITH CHECK (auth.uid() = id OR public.is_admin());
+  USING (public.is_admin() OR auth.uid() = id)
+  WITH CHECK (public.is_admin() OR auth.uid() = id);
 
+DROP POLICY IF EXISTS "Only admin deletes profiles" ON public.profiles;
 CREATE POLICY "Only admin deletes profiles"
   ON public.profiles
   FOR DELETE
   USING (public.is_admin());
 
--- 11.3 WEBSITE_SETTINGS RLS (Public read for storefront/auth flags; Admin-only write/upsert)
-CREATE POLICY "Anyone can view website settings"
-  ON public.website_settings
-  FOR SELECT
-  USING (true);
-
+-- 11.3 WEBSITE_SETTINGS RLS
+-- Preserves existing Phase 6 policies:
+--   "Anyone can view website settings", "Admins can update website settings".
+-- Adds Admin-only INSERT (needed for Admin upsert) and DELETE policies.
+DROP POLICY IF EXISTS "Only admin inserts website settings" ON public.website_settings;
 CREATE POLICY "Only admin inserts website settings"
   ON public.website_settings
   FOR INSERT
   WITH CHECK (public.is_admin());
 
-CREATE POLICY "Only admin updates website settings"
-  ON public.website_settings
-  FOR UPDATE
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
-
+DROP POLICY IF EXISTS "Only admin deletes website settings" ON public.website_settings;
 CREATE POLICY "Only admin deletes website settings"
   ON public.website_settings
   FOR DELETE
   USING (public.is_admin());
 
--- 11.4 PAYOUT_SETTINGS RLS (Public read payout limits; Admin-only write/upsert)
-CREATE POLICY "Public read payout_settings"
-  ON public.payout_settings
-  FOR SELECT
-  USING (true);
+-- 11.4 PAYOUT_SETTINGS RLS
+-- Preserves existing Phase 5 policies untouched:
+--   "Public read payout_settings", "Admins update payout_settings" (FOR ALL public.is_admin()).
 
-CREATE POLICY "Only admin inserts payout_settings"
-  ON public.payout_settings
-  FOR INSERT
-  WITH CHECK (public.is_admin());
-
-CREATE POLICY "Only admin updates payout_settings"
-  ON public.payout_settings
-  FOR UPDATE
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
-
-CREATE POLICY "Only admin deletes payout_settings"
-  ON public.payout_settings
-  FOR DELETE
-  USING (public.is_admin());
-
--- 11.5 ADMIN_AUDIT_LOGS RLS (Admin-only read/insert; trigger blocks update/delete)
-CREATE POLICY "Admins can view audit logs"
-  ON public.admin_audit_logs
-  FOR SELECT
-  USING (public.is_admin());
-
+-- 11.5 ADMIN_AUDIT_LOGS RLS
+-- Preserves Phase 6 "Admins can view audit logs".
+-- Replaces Phase 6 "Admins can insert audit logs" because it previously allowed ANY
+-- authenticated user (OR auth.role() = 'authenticated') to insert forged audit logs.
+DROP POLICY IF EXISTS "Admins can insert audit logs" ON public.admin_audit_logs;
 CREATE POLICY "Admins can insert audit logs"
   ON public.admin_audit_logs
   FOR INSERT
   WITH CHECK (public.is_admin());
 
--- 11.6 AFFILIATE_WALLETS RLS (Read-only for owner/admin; all writes via SECURITY DEFINER triggers/RPCs)
-CREATE POLICY "Affiliates view own wallet"
-  ON public.affiliate_wallets
-  FOR SELECT
-  USING (auth.uid() = affiliate_id OR public.is_admin());
+-- 11.6 AFFILIATE_WALLETS RLS
+-- Preserves existing Phase 5 policy untouched:
+--   "Affiliates view own wallet" (owner/admin SELECT only; writes happen strictly in SECURITY DEFINER triggers/RPCs).
 
--- 11.7 WALLET_LEDGER RLS (Owner/Admin read; non-admin insert restricted to matching pending withdrawal_reserved)
-CREATE POLICY "Affiliates view own ledger"
-  ON public.wallet_ledger
-  FOR SELECT
-  USING (auth.uid() = affiliate_id OR public.is_admin());
-
+-- 11.7 WALLET_LEDGER RLS
+-- Preserves existing Phase 5 policy:
+--   "Affiliates view own ledger".
+-- Adds restricted INSERT allowing users to insert ONLY a withdrawal_reserved ledger row
+-- matching their own pending withdrawal_requests record (preventing arbitrary wallet credits).
+DROP POLICY IF EXISTS "Users insert matching withdrawal reservation or admin" ON public.wallet_ledger;
 CREATE POLICY "Users insert matching withdrawal reservation or admin"
   ON public.wallet_ledger
   FOR INSERT
@@ -4816,12 +4814,13 @@ CREATE POLICY "Users insert matching withdrawal reservation or admin"
     )
   );
 
--- 11.8 WITHDRAWAL_REQUESTS RLS (Owner read/insert pending; Admin update; delete blocked)
-CREATE POLICY "Affiliates view own withdrawal requests"
-  ON public.withdrawal_requests
-  FOR SELECT
-  USING (auth.uid() = affiliate_id OR public.is_admin());
-
+-- 11.8 WITHDRAWAL_REQUESTS RLS
+-- Preserves existing Phase 5 policies:
+--   "Affiliates view own withdrawal requests", "Admins manage withdrawal requests".
+-- Replaces Phase 5 "Affiliates create withdrawal requests" so new client inserts are strictly
+-- locked to status = 'pending' with NULL admin-settlement columns.
+DROP POLICY IF EXISTS "Affiliates create withdrawal requests" ON public.withdrawal_requests;
+DROP POLICY IF EXISTS "Affiliates create own pending withdrawal requests" ON public.withdrawal_requests;
 CREATE POLICY "Affiliates create own pending withdrawal requests"
   ON public.withdrawal_requests
   FOR INSERT
@@ -4836,23 +4835,24 @@ CREATE POLICY "Affiliates create own pending withdrawal requests"
     )
   );
 
-CREATE POLICY "Admins manage withdrawal requests"
-  ON public.withdrawal_requests
-  FOR UPDATE
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
-
+DROP POLICY IF EXISTS "Block deleting withdrawal requests" ON public.withdrawal_requests;
 CREATE POLICY "Block deleting withdrawal requests"
   ON public.withdrawal_requests
   FOR DELETE
   USING (false);
 
--- 11.9 PLATFORM_FEES RLS (Owner read; Admin-only write)
+-- 11.9 PLATFORM_FEES RLS
+-- Removes conflicting Phase 9 "Users insert withdrawal fee record on own request" policy that allowed
+-- affiliates to insert arbitrary affiliate_withdrawal_fee rows directly; only Admin/server manages writes.
+DROP POLICY IF EXISTS "Users insert withdrawal fee record on own request" ON public.platform_fees;
+
+DROP POLICY IF EXISTS "Users read own platform fee entries" ON public.platform_fees;
 CREATE POLICY "Users read own platform fee entries"
   ON public.platform_fees
   FOR SELECT
   USING (auth.uid() = user_id OR public.is_admin());
 
+DROP POLICY IF EXISTS "Admin manages platform fees" ON public.platform_fees;
 CREATE POLICY "Admin manages platform fees"
   ON public.platform_fees
   FOR ALL
@@ -4860,44 +4860,43 @@ CREATE POLICY "Admin manages platform fees"
   WITH CHECK (public.is_admin());
 
 -- 11.10 COMMISSION_RECORDS RLS
--- Affiliate / Product Seller / Admin can read; Sellers CANNOT insert arbitrary commission_records.
--- Only Admin or trusted server-side verification (service_role / record_verified_marketplace_sale) may insert/update.
-CREATE POLICY "Affiliates sellers and admins view commissions"
+-- Preserves existing SELECT & Admin UPDATE policies:
+--   "Affiliates view own commissions" (Phase 3 Hybrid),
+--   "Sellers and admins view commissions" (Phase 8),
+--   "Admins update commission records" (Phase 8).
+-- Drops ONLY the two unsafe INSERT policies:
+--   1) Phase 3 Hybrid "Sellers insert commission records" (WITH CHECK (true)),
+--   2) Phase 8 "Admins or sellers insert commission records" (allowed Sellers to forge commissions).
+-- Replaces with Admin-only INSERT/DELETE (server RPCs run under SECURITY DEFINER).
+DROP POLICY IF EXISTS "Sellers insert commission records" ON public.commission_records;
+DROP POLICY IF EXISTS "Admins or sellers insert commission records" ON public.commission_records;
+
+DROP POLICY IF EXISTS "Sellers view direct seller_id commissions" ON public.commission_records;
+CREATE POLICY "Sellers view direct seller_id commissions"
   ON public.commission_records
   FOR SELECT
-  USING (
-    public.is_admin()
-    OR auth.uid() = affiliate_id
-    OR auth.uid() = seller_id
-    OR EXISTS (
-      SELECT 1 FROM public.products p
-      WHERE p.id = commission_records.product_id
-        AND p.seller_id = auth.uid()
-    )
-  );
+  USING (auth.uid() = seller_id);
 
+DROP POLICY IF EXISTS "Only admin inserts commission records" ON public.commission_records;
 CREATE POLICY "Only admin inserts commission records"
   ON public.commission_records
   FOR INSERT
   WITH CHECK (public.is_admin());
 
-CREATE POLICY "Admins update commission records"
-  ON public.commission_records
-  FOR UPDATE
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
-
+DROP POLICY IF EXISTS "Admins delete commission records" ON public.commission_records;
 CREATE POLICY "Admins delete commission records"
   ON public.commission_records
   FOR DELETE
   USING (public.is_admin());
 
--- 11.11 SALES RLS (Seller/Affiliate/Admin read; Admin-only write)
+-- 11.11 SALES RLS (idempotent Phase 9 alignment)
+DROP POLICY IF EXISTS "Sales read own or admin" ON public.sales;
 CREATE POLICY "Sales read own or admin"
   ON public.sales
   FOR SELECT
   USING (auth.uid() = seller_id OR auth.uid() = affiliate_id OR public.is_admin());
 
+DROP POLICY IF EXISTS "Admin manages sales" ON public.sales;
 CREATE POLICY "Admin manages sales"
   ON public.sales
   FOR ALL
@@ -4905,12 +4904,12 @@ CREATE POLICY "Admin manages sales"
   WITH CHECK (public.is_admin());
 
 -- 11.12 SELLER_MEMBERSHIP_PAYMENTS RLS
--- No browser UPDATE/DELETE policy (not even Admin); captured verification happens strictly via Edge Function service_role.
-CREATE POLICY "Sellers view own membership payments"
-  ON public.seller_membership_payments
-  FOR SELECT
-  USING (auth.uid() = seller_id OR public.is_admin());
-
+-- Preserves existing "Sellers can view own membership payments" policy.
+-- Replaces legacy PayU "Sellers can create payment intent" (which lacked Razorpay unverified checks)
+-- and drops "Admins manage membership payments" (even browser Admin updates cannot bypass Edge HMAC verification).
+DROP POLICY IF EXISTS "Sellers can create payment intent" ON public.seller_membership_payments;
+DROP POLICY IF EXISTS "Admins manage membership payments" ON public.seller_membership_payments;
+DROP POLICY IF EXISTS "Sellers create unverified Razorpay payment intent" ON public.seller_membership_payments;
 CREATE POLICY "Sellers create unverified Razorpay payment intent"
   ON public.seller_membership_payments
   FOR INSERT
@@ -4928,29 +4927,34 @@ CREATE POLICY "Sellers create unverified Razorpay payment intent"
   );
 
 -- 11.13 RAZORPAY_TRANSACTIONS RLS (Read-only for owner/admin; written strictly via service_role RPC/triggers)
+DROP POLICY IF EXISTS "Sellers view own razorpay transactions" ON public.razorpay_transactions;
 CREATE POLICY "Sellers view own razorpay transactions"
   ON public.razorpay_transactions
   FOR SELECT
   USING (auth.uid() = seller_id OR public.is_admin());
 
--- 11.14 REFERRALS RLS
+-- 11.14 REFERRALS RLS (idempotent Phase 9 alignment)
+DROP POLICY IF EXISTS "Referrer and referred read own referrals" ON public.referrals;
 CREATE POLICY "Referrer and referred read own referrals"
   ON public.referrals
   FOR SELECT
   USING (auth.uid() = referrer_id OR auth.uid() = referred_user_id OR public.is_admin());
 
+DROP POLICY IF EXISTS "Admin manages referrals" ON public.referrals;
 CREATE POLICY "Admin manages referrals"
   ON public.referrals
   FOR ALL
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
--- 11.15 REFERRAL_COMMISSIONS RLS
+-- 11.15 REFERRAL_COMMISSIONS RLS (idempotent Phase 9 alignment)
+DROP POLICY IF EXISTS "Users read own referral commissions" ON public.referral_commissions;
 CREATE POLICY "Users read own referral commissions"
   ON public.referral_commissions
   FOR SELECT
   USING (auth.uid() = referrer_id OR public.is_admin());
 
+DROP POLICY IF EXISTS "Admin manages referral commissions" ON public.referral_commissions;
 CREATE POLICY "Admin manages referral commissions"
   ON public.referral_commissions
   FOR ALL
@@ -4958,22 +4962,26 @@ CREATE POLICY "Admin manages referral commissions"
   WITH CHECK (public.is_admin());
 
 -- 11.16 REFERRAL_FRAUD_LOGS RLS
+DROP POLICY IF EXISTS "Admins read and update referral fraud logs" ON public.referral_fraud_logs;
 CREATE POLICY "Admins read and update referral fraud logs"
   ON public.referral_fraud_logs
   FOR SELECT
   USING (public.is_admin());
 
+DROP POLICY IF EXISTS "Admins update referral fraud logs" ON public.referral_fraud_logs;
 CREATE POLICY "Admins update referral fraud logs"
   ON public.referral_fraud_logs
   FOR UPDATE
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS "Admins delete referral fraud logs" ON public.referral_fraud_logs;
 CREATE POLICY "Admins delete referral fraud logs"
   ON public.referral_fraud_logs
   FOR DELETE
   USING (public.is_admin());
 
+DROP POLICY IF EXISTS "Authenticated log own blocked referral attempt" ON public.referral_fraud_logs;
 CREATE POLICY "Authenticated log own blocked referral attempt"
   ON public.referral_fraud_logs
   FOR INSERT
@@ -4988,66 +4996,24 @@ CREATE POLICY "Authenticated log own blocked referral attempt"
     )
   );
 
--- 11.17 EXPLICIT RLS CLEANUP & STRICT APPROVAL SECURITY ON PRODUCTS, PRODUCT_EVENTS & AFFILIATE ACTIVITY
--- Explicitly drops legacy/permissive policies on public.products and public.product_events
--- (without querying system catalog tables) so unpaid or non-admin users cannot bypass
--- ₹999 membership or Admin product approval, while preserving Seller own-product edits.
-ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Enable read access for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable insert for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable update for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable delete for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable all access for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable insert for authenticated users only" ON public.products;
-DROP POLICY IF EXISTS "Enable read access for authenticated users" ON public.products;
-DROP POLICY IF EXISTS "Public access" ON public.products;
-DROP POLICY IF EXISTS "Allow all" ON public.products;
+-- 11.17 PRODUCTS, AFFILIATE_PRODUCTS, PRODUCT_EVENTS & AFFILIATE ACTIVITY RLS
+-- Preserves existing safe policies on public.products:
+--   "Admins can moderate products" (Phase 7),
+--   "Sellers delete own products" (Phase 8).
+-- Drops ONLY specific legacy/conflicting policies from Phases 1, 3, 8 & 9 that allowed
+-- unauthenticated product browsing, unpaid Seller inserts/updates, or self-approval bypasses.
 DROP POLICY IF EXISTS "Public can view published products" ON public.products;
 DROP POLICY IF EXISTS "Public view published products" ON public.products;
 DROP POLICY IF EXISTS "Anyone can view published products" ON public.products;
 DROP POLICY IF EXISTS "Sellers can manage their own products" ON public.products;
 DROP POLICY IF EXISTS "Sellers can create products" ON public.products;
 DROP POLICY IF EXISTS "Sellers can update own products" ON public.products;
-DROP POLICY IF EXISTS "Sellers can delete own products" ON public.products;
+DROP POLICY IF EXISTS "Marketplace approved products only" ON public.products;
 DROP POLICY IF EXISTS "Sellers insert own products" ON public.products;
 DROP POLICY IF EXISTS "Sellers insert own pending products" ON public.products;
 DROP POLICY IF EXISTS "Sellers update own products" ON public.products;
-DROP POLICY IF EXISTS "Sellers delete own products" ON public.products;
-DROP POLICY IF EXISTS "Marketplace approved products only" ON public.products;
+
 DROP POLICY IF EXISTS "Marketplace authenticated approved products only" ON public.products;
-DROP POLICY IF EXISTS "Verified sellers insert pending products" ON public.products;
-DROP POLICY IF EXISTS "Sellers update own general product info" ON public.products;
-DROP POLICY IF EXISTS "Admins can moderate products" ON public.products;
-
-DO $$
-DECLARE
-  v_pol_name TEXT;
-  v_legacy_event_policies TEXT[] := ARRAY[
-    'Enable read access for all users',
-    'Enable insert for all users',
-    'Enable update for all users',
-    'Enable delete for all users',
-    'Enable all access for all users',
-    'Enable insert for authenticated users only',
-    'Public access',
-    'Allow all',
-    'Public can insert product events',
-    'Sellers can read events for their products',
-    'Visitors can record product events',
-    'Sellers can view own product events',
-    'Visitors record approved product events',
-    'Sellers and admins view product events'
-  ];
-BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'product_events') THEN
-    EXECUTE 'ALTER TABLE public.product_events ENABLE ROW LEVEL SECURITY';
-    FOREACH v_pol_name IN ARRAY v_legacy_event_policies LOOP
-      EXECUTE format('DROP POLICY IF EXISTS %I ON public.product_events', v_pol_name);
-    END LOOP;
-  END IF;
-END $$;
-
 CREATE POLICY "Marketplace authenticated approved products only"
   ON public.products
   FOR SELECT
@@ -5059,6 +5025,7 @@ CREATE POLICY "Marketplace authenticated approved products only"
     )
   );
 
+DROP POLICY IF EXISTS "Verified sellers insert pending products" ON public.products;
 CREATE POLICY "Verified sellers insert pending products"
   ON public.products
   FOR INSERT
@@ -5080,6 +5047,7 @@ CREATE POLICY "Verified sellers insert pending products"
     )
   );
 
+DROP POLICY IF EXISTS "Sellers update own general product info" ON public.products;
 CREATE POLICY "Sellers update own general product info"
   ON public.products
   FOR UPDATE
@@ -5110,20 +5078,96 @@ CREATE POLICY "Sellers update own general product info"
     )
   );
 
-CREATE POLICY "Sellers delete own products"
-  ON public.products
-  FOR DELETE
-  USING (auth.uid() = seller_id OR public.is_admin());
+-- Harden legacy public.affiliate_products:
+-- Affiliates must NEVER insert, update, delete, or publish products, and anonymous/marketplace users
+-- must NOT read legacy/unpublished affiliate_products. Only Admin (public.is_admin()) / service_role
+-- may read or manage any legacy affiliate_products records.
+CREATE OR REPLACE FUNCTION public.protect_affiliate_products_admin_only()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_trusted BOOLEAN;
+BEGIN
+  v_is_trusted := (
+    session_user IN ('postgres', 'supabase_admin')
+    OR current_user = 'service_role'
+    OR COALESCE(auth.role(), '') = 'service_role'
+    OR public.is_admin()
+  );
 
-CREATE POLICY "Admins can moderate products"
-  ON public.products
-  FOR ALL
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
+  IF NOT v_is_trusted THEN
+    RAISE EXCEPTION 'Only verified Sellers may list products in public.products for Admin approval. Affiliates cannot create, update, or publish products.';
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.protect_affiliate_products_admin_only() FROM PUBLIC, anon, authenticated;
 
 DO $$
 BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'affiliate_products') THEN
+    EXECUTE 'ALTER TABLE public.affiliate_products ENABLE ROW LEVEL SECURITY';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Public view published affiliate products" ON public.affiliate_products';
+    EXECUTE 'DROP POLICY IF EXISTS "Affiliates manage own products" ON public.affiliate_products';
+    EXECUTE 'DROP POLICY IF EXISTS "Admins read legacy affiliate products" ON public.affiliate_products';
+    EXECUTE 'DROP POLICY IF EXISTS "Admins insert legacy affiliate products" ON public.affiliate_products';
+    EXECUTE 'DROP POLICY IF EXISTS "Admins update legacy affiliate products" ON public.affiliate_products';
+    EXECUTE 'DROP POLICY IF EXISTS "Admins delete legacy affiliate products" ON public.affiliate_products';
+
+    EXECUTE '
+      CREATE POLICY "Admins read legacy affiliate products"
+        ON public.affiliate_products
+        FOR SELECT
+        USING (auth.uid() IS NOT NULL AND public.is_admin())';
+
+    EXECUTE '
+      CREATE POLICY "Admins insert legacy affiliate products"
+        ON public.affiliate_products
+        FOR INSERT
+        WITH CHECK (auth.uid() IS NOT NULL AND public.is_admin())';
+
+    EXECUTE '
+      CREATE POLICY "Admins update legacy affiliate products"
+        ON public.affiliate_products
+        FOR UPDATE
+        USING (auth.uid() IS NOT NULL AND public.is_admin())
+        WITH CHECK (auth.uid() IS NOT NULL AND public.is_admin())';
+
+    EXECUTE '
+      CREATE POLICY "Admins delete legacy affiliate products"
+        ON public.affiliate_products
+        FOR DELETE
+        USING (auth.uid() IS NOT NULL AND public.is_admin())';
+
+    EXECUTE 'DROP TRIGGER IF EXISTS trg_protect_affiliate_products_admin_only ON public.affiliate_products';
+    EXECUTE '
+      CREATE TRIGGER trg_protect_affiliate_products_admin_only
+        BEFORE INSERT OR UPDATE OR DELETE ON public.affiliate_products
+        FOR EACH ROW
+        EXECUTE FUNCTION public.protect_affiliate_products_admin_only()';
+  END IF;
+END $$;
+
+-- Preserves Phase 1 & 3 product_events SELECT policies:
+--   "Sellers can read events for their products", "Sellers can view own product events".
+-- Replaces ONLY the two unsafe INSERT policies ("Public can insert product events" WITH CHECK (true)
+-- and "Visitors can record product events" lacking approval_status = 'approved') + adds Admin SELECT.
+DO $$
+BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'product_events') THEN
+    EXECUTE 'ALTER TABLE public.product_events ENABLE ROW LEVEL SECURITY';
+    EXECUTE 'DROP POLICY IF EXISTS "Public can insert product events" ON public.product_events';
+    EXECUTE 'DROP POLICY IF EXISTS "Visitors can record product events" ON public.product_events';
+    EXECUTE 'DROP POLICY IF EXISTS "Visitors record approved product events" ON public.product_events';
     EXECUTE '
       CREATE POLICY "Visitors record approved product events"
         ON public.product_events
@@ -5138,18 +5182,12 @@ BEGIN
           )
         )';
 
+    EXECUTE 'DROP POLICY IF EXISTS "Admins view all product events" ON public.product_events';
     EXECUTE '
-      CREATE POLICY "Sellers and admins view product events"
+      CREATE POLICY "Admins view all product events"
         ON public.product_events
         FOR SELECT
-        USING (
-          public.is_admin()
-          OR EXISTS (
-            SELECT 1 FROM public.products p
-            WHERE p.id = product_events.product_id
-              AND p.seller_id = auth.uid()
-          )
-        )';
+        USING (public.is_admin())';
   END IF;
 END $$;
 
