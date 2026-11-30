@@ -8,7 +8,7 @@ import {
 } from '../types';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
-import { calculateWithdrawalBreakdown } from '../lib/fees';
+import { calculateWithdrawalBreakdown, computeFallbackWalletSummary } from '../lib/fees';
 
 export interface SubmitWithdrawalInput {
   amount: number;
@@ -56,12 +56,94 @@ const DEFAULT_SETTINGS: PayoutSettings = {
   isWithdrawalsEnabled: true
 };
 
+const mapDbWithdrawalRow = (r: any, fallbackFeePct: number): WithdrawalRequest => {
+  const amt = Number(r.amount);
+  const feePct = Number(r.platform_fee_pct ?? fallbackFeePct ?? 5);
+  const calc = calculateWithdrawalBreakdown(amt, feePct);
+  return {
+    id: r.id,
+    requestNumber: r.request_number,
+    affiliateId: r.affiliate_id,
+    amount: amt,
+    platformFeePct: feePct,
+    platformFeeAmount:
+      r.platform_fee_amount !== undefined && r.platform_fee_amount !== null
+        ? Number(r.platform_fee_amount)
+        : calc.feeAmount,
+    netPayableAmount:
+      r.net_payable_amount !== undefined &&
+      r.net_payable_amount !== null &&
+      Number(r.net_payable_amount) > 0
+        ? Number(r.net_payable_amount)
+        : calc.netPayable,
+    paymentMethod: r.payment_method,
+    upiId: r.upi_id,
+    accountHolderName: r.account_holder_name,
+    bankAccountNumber: r.bank_account_number,
+    ifscCode: r.ifsc_code,
+    bankName: r.bank_name,
+    status: r.status,
+    adminRemarks: r.admin_remarks,
+    rejectionReason: r.rejection_reason,
+    transactionReference: r.transaction_reference,
+    paymentProofUrl: r.payment_proof_url,
+    processedBy: r.processed_by,
+    processedAt: r.processed_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+};
+
+const mapDbLedgerRow = (r: any): WalletLedgerEntry => ({
+  id: r.id,
+  affiliateId: r.affiliate_id,
+  entryType: r.entry_type,
+  amount: Number(r.amount),
+  balanceAfter: Number(r.balance_after ?? 0),
+  referenceType: r.reference_type,
+  referenceId: r.reference_id,
+  description: r.description,
+  createdAt: r.created_at
+});
+
+const mapDbWalletRow = (w: any, affiliateId: string): AffiliateWallet => {
+  const totalApprovedEarnings = Number(w.total_approved_earnings ?? 0);
+  const pendingCommission = Number(w.pending_commission ?? 0);
+  const reservedBalance = Number(w.reserved_balance ?? 0);
+  const clawbackDeficitBalance = Number(w.clawback_deficit_balance ?? 0);
+  const totalReversedAmount = Number(w.total_reversed_amount ?? 0);
+  const totalPaid = Number(w.total_paid ?? 0);
+  const computedSpendable = Math.max(
+    0,
+    Math.round((totalApprovedEarnings - reservedBalance - clawbackDeficitBalance) * 100) / 100
+  );
+  // Always take the stricter lower bound in case DB column wasn't migrated yet
+  const rawDbAvailable =
+    w.available_balance !== undefined && w.available_balance !== null
+      ? Math.max(0, Number(w.available_balance))
+      : computedSpendable;
+
+  return {
+    affiliateId: w.affiliate_id || affiliateId,
+    totalApprovedEarnings,
+    pendingCommission,
+    reservedBalance,
+    availableBalance: Math.min(rawDbAvailable, computedSpendable),
+    totalWithdrawn: totalPaid,
+    totalPaid,
+    clawbackDeficitBalance,
+    totalReversedAmount,
+    lastUpdatedAt: w.updated_at || new Date().toISOString()
+  };
+};
+
 const WalletContext = createContext<WalletContextType | undefined>(undefined);
 
 export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isAdmin } = useAuth();
 
   const [settings, setSettings] = useState<PayoutSettings>(DEFAULT_SETTINGS);
+  const [dbWalletRow, setDbWalletRow] = useState<AffiliateWallet | null>(null);
   const [allWithdrawals, setAllWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<WalletLedgerEntry[]>([]);
   const [notifications, setNotifications] = useState<WalletNotification[]>([]);
@@ -70,6 +152,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Reset wallet state when user signs out
   useEffect(() => {
     if (!user) {
+      setDbWalletRow(null);
       setAllWithdrawals([]);
       setLedgerEntries([]);
       setNotifications([]);
@@ -86,42 +169,22 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         availableBalance: 0,
         totalWithdrawn: 0,
         totalPaid: 0,
+        clawbackDeficitBalance: 0,
+        totalReversedAmount: 0,
         lastUpdatedAt: new Date().toISOString()
       };
     }
 
-    const userLedger = ledgerEntries.filter((e) => e.affiliateId === user.id);
+    if (dbWalletRow && dbWalletRow.affiliateId === user.id) {
+      return dbWalletRow;
+    }
 
-    const approvedCredits = userLedger
-      .filter((e) => e.entryType === 'commission_approved' || (e.entryType === 'admin_adjustment' && e.amount > 0))
-      .reduce((sum, e) => sum + e.amount, 0);
-
-    const pendingCredits = userLedger
-      .filter((e) => e.entryType === 'commission_pending')
-      .reduce((sum, e) => sum + e.amount, 0);
-
-    const userWithdrawals = allWithdrawals.filter((w) => w.affiliateId === user.id);
-    const reserved = userWithdrawals
-      .filter((w) => w.status === 'pending' || w.status === 'approved' || w.status === 'processing')
-      .reduce((sum, w) => sum + w.amount, 0);
-
-    const totalPaid = userWithdrawals
-      .filter((w) => w.status === 'paid')
-      .reduce((sum, w) => sum + w.amount, 0);
-
-    const available = Math.max(0, approvedCredits - reserved - totalPaid);
-
-    return {
+    return computeFallbackWalletSummary({
       affiliateId: user.id,
-      totalApprovedEarnings: approvedCredits,
-      pendingCommission: pendingCredits,
-      reservedBalance: reserved,
-      availableBalance: available,
-      totalWithdrawn: totalPaid,
-      totalPaid,
-      lastUpdatedAt: new Date().toISOString()
-    };
-  }, [user, ledgerEntries, allWithdrawals]);
+      ledgerEntries,
+      withdrawals: allWithdrawals
+    });
+  }, [user, dbWalletRow, ledgerEntries, allWithdrawals]);
 
   const myWithdrawals = useMemo(() => {
     if (!user) return [];
@@ -169,56 +232,26 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             .eq('affiliate_id', user.id)
             .order('created_at', { ascending: false });
 
-      const [wdrRes, ledRes] = await Promise.all([wdrQuery, ledQuery]);
+      const walletQuery = supabase
+        .from('affiliate_wallets')
+        .select('*')
+        .eq('affiliate_id', user.id)
+        .maybeSingle();
+
+      const [wdrRes, ledRes, walletRes] = await Promise.all([wdrQuery, ledQuery, walletQuery]);
+
+      if (walletRes.data && !walletRes.error) {
+        setDbWalletRow(mapDbWalletRow(walletRes.data, user.id));
+      } else {
+        setDbWalletRow(null);
+      }
 
       if (wdrRes.data && !wdrRes.error) {
-        setAllWithdrawals(
-          wdrRes.data.map((r: any) => {
-            const amt = Number(r.amount);
-            const feePct = Number(r.platform_fee_pct ?? resolvedFeePct ?? 5);
-            const calc = calculateWithdrawalBreakdown(amt, feePct);
-            return {
-              id: r.id,
-              requestNumber: r.request_number,
-              affiliateId: r.affiliate_id,
-              amount: amt,
-              platformFeePct: feePct,
-              platformFeeAmount: r.platform_fee_amount !== undefined && r.platform_fee_amount !== null ? Number(r.platform_fee_amount) : calc.feeAmount,
-              netPayableAmount: r.net_payable_amount !== undefined && r.net_payable_amount !== null && Number(r.net_payable_amount) > 0 ? Number(r.net_payable_amount) : calc.netPayable,
-              paymentMethod: r.payment_method,
-              upiId: r.upi_id,
-              accountHolderName: r.account_holder_name,
-              bankAccountNumber: r.bank_account_number,
-              ifscCode: r.ifsc_code,
-              bankName: r.bank_name,
-              status: r.status,
-              adminRemarks: r.admin_remarks,
-              rejectionReason: r.rejection_reason,
-              transactionReference: r.transaction_reference,
-              paymentProofUrl: r.payment_proof_url,
-              processedBy: r.processed_by,
-              processedAt: r.processed_at,
-              createdAt: r.created_at,
-              updatedAt: r.updated_at
-            };
-          })
-        );
+        setAllWithdrawals(wdrRes.data.map((r: any) => mapDbWithdrawalRow(r, resolvedFeePct)));
       }
 
       if (ledRes.data && !ledRes.error) {
-        setLedgerEntries(
-          ledRes.data.map((r: any) => ({
-            id: r.id,
-            affiliateId: r.affiliate_id,
-            entryType: r.entry_type,
-            amount: Number(r.amount),
-            balanceAfter: Number(r.balance_after),
-            referenceType: r.reference_type,
-            referenceId: r.reference_id,
-            description: r.description,
-            createdAt: r.created_at
-          }))
-        );
+        setLedgerEntries(ledRes.data.map(mapDbLedgerRow));
       }
     } catch (err) {
       console.warn('Wallet data sync note:', err);
@@ -242,35 +275,28 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (amount <= 0) return { success: false, error: 'Amount must be positive' };
     if (!supabase) return { success: false, error: 'Database unavailable' };
 
-    const newLedgerEntry: WalletLedgerEntry = {
-      id: `led-${Date.now()}`,
-      affiliateId,
-      entryType: 'commission_approved',
-      amount,
-      balanceAfter: wallet.availableBalance + amount,
-      referenceType: 'commission_record',
-      referenceId: orderRef,
-      description: `Affiliate Commission approved for Order #${orderRef}`,
-      createdAt: new Date().toISOString()
-    };
-
     try {
-      const { error } = await supabase.from('wallet_ledger').insert({
-        affiliate_id: affiliateId,
-        entry_type: 'commission_approved',
-        amount,
-        balance_after: newLedgerEntry.balanceAfter,
-        reference_type: 'commission_record',
-        reference_id: orderRef,
-        description: newLedgerEntry.description
+      const { data, error } = await supabase.rpc('admin_credit_affiliate_commission', {
+        p_affiliate_id: affiliateId,
+        p_amount: amount,
+        p_order_ref: orderRef
       });
+
       if (error) return { success: false, error: error.message };
+
+      if (data?.ledger_entry) {
+        const mappedEntry = mapDbLedgerRow(data.ledger_entry);
+        setLedgerEntries((prev) => [mappedEntry, ...prev.filter((e) => e.id !== mappedEntry.id)]);
+      }
+      if (data?.wallet && affiliateId === user?.id) {
+        setDbWalletRow(mapDbWalletRow(data.wallet, affiliateId));
+      }
+
+      await refreshWalletData();
+      return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to credit commission' };
     }
-
-    setLedgerEntries((prev) => [newLedgerEntry, ...prev]);
-    return { success: true };
   };
 
   const submitWithdrawalRequest = async (
@@ -321,208 +347,90 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (!supabase) return { success: false, error: 'Database unavailable' };
 
-    const reqNumber = `WDR-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
-    const nowIso = new Date().toISOString();
-    const feeBreakdown = calculateWithdrawalBreakdown(amt, settings.withdrawalFeePercentage ?? 5);
-
-    const newRequest: WithdrawalRequest = {
-      id: `wdr-${Date.now()}`,
-      requestNumber: reqNumber,
-      affiliateId: user.id,
-      affiliateEmail: user.email,
-      affiliateName: user.user_metadata?.full_name || user.email?.split('@')[0],
-      amount: feeBreakdown.grossAmount,
-      platformFeePct: feeBreakdown.feePct,
-      platformFeeAmount: feeBreakdown.feeAmount,
-      netPayableAmount: feeBreakdown.netPayable,
-      paymentMethod: input.paymentMethod,
-      upiId: input.paymentMethod === 'upi' ? input.upiId?.trim() : undefined,
-      accountHolderName: input.paymentMethod === 'bank_transfer' ? input.accountHolderName?.trim() : undefined,
-      bankAccountNumber: input.paymentMethod === 'bank_transfer' ? input.bankAccountNumber?.trim() : undefined,
-      ifscCode: input.paymentMethod === 'bank_transfer' ? input.ifscCode?.trim().toUpperCase() : undefined,
-      bankName: input.bankName?.trim() || undefined,
-      status: 'pending',
-      createdAt: nowIso,
-      updatedAt: nowIso
-    };
-
-    const ledgerEntry: WalletLedgerEntry = {
-      id: `led-${Date.now()}`,
-      affiliateId: user.id,
-      entryType: 'withdrawal_reserved',
-      amount: feeBreakdown.grossAmount,
-      balanceAfter: Math.max(0, wallet.availableBalance - feeBreakdown.grossAmount),
-      referenceType: 'withdrawal_request',
-      referenceId: reqNumber,
-      description: `Reserved ₹${feeBreakdown.grossAmount} for Payout #${reqNumber} (${feeBreakdown.feePct}% fee: ₹${feeBreakdown.feeAmount}, Net Payable: ₹${feeBreakdown.netPayable})`,
-      createdAt: nowIso
-    };
-
     try {
-      const insertPayload: any = {
-        request_number: reqNumber,
-        affiliate_id: user.id,
-        amount: feeBreakdown.grossAmount,
-        platform_fee_pct: feeBreakdown.feePct,
-        platform_fee_amount: feeBreakdown.feeAmount,
-        net_payable_amount: feeBreakdown.netPayable,
-        payment_method: input.paymentMethod,
-        upi_id: newRequest.upiId,
-        account_holder_name: newRequest.accountHolderName,
-        bank_account_number: newRequest.bankAccountNumber,
-        ifsc_code: newRequest.ifscCode,
-        bank_name: newRequest.bankName,
-        status: 'pending'
-      };
+      const { data, error } = await supabase.rpc('submit_withdrawal_request', {
+        p_amount: amt,
+        p_payment_method: input.paymentMethod,
+        p_upi_id: input.paymentMethod === 'upi' ? input.upiId?.trim() || null : null,
+        p_account_holder_name: input.paymentMethod === 'bank_transfer' ? input.accountHolderName?.trim() || null : null,
+        p_bank_account_number: input.paymentMethod === 'bank_transfer' ? input.bankAccountNumber?.trim() || null : null,
+        p_ifsc_code: input.paymentMethod === 'bank_transfer' ? input.ifscCode?.trim().toUpperCase() || null : null,
+        p_bank_name: input.bankName?.trim() || null
+      });
 
-      let { data: insertedReq, error: wdrErr } = await supabase
-        .from('withdrawal_requests')
-        .insert(insertPayload)
-        .select()
-        .single();
-
-      if (wdrErr && wdrErr.message?.includes('platform_fee')) {
-        // Fallback if phase 9 columns aren't migrated yet
-        delete insertPayload.platform_fee_pct;
-        delete insertPayload.platform_fee_amount;
-        delete insertPayload.net_payable_amount;
-        const retry = await supabase.from('withdrawal_requests').insert(insertPayload).select().single();
-        insertedReq = retry.data;
-        wdrErr = retry.error;
+      if (error || !data?.request) {
+        return { success: false, error: error?.message || 'Failed to submit withdrawal request' };
       }
 
-      if (wdrErr) return { success: false, error: wdrErr.message };
-      if (insertedReq) newRequest.id = insertedReq.id;
+      const mappedRequest = mapDbWithdrawalRow(data.request, settings.withdrawalFeePercentage ?? 5);
+      setAllWithdrawals((prev) => [mappedRequest, ...prev.filter((w) => w.id !== mappedRequest.id)]);
 
-      await supabase.from('wallet_ledger').insert({
-        affiliate_id: user.id,
-        entry_type: 'withdrawal_reserved',
-        amount: feeBreakdown.grossAmount,
-        balance_after: ledgerEntry.balanceAfter,
-        reference_type: 'withdrawal_request',
-        reference_id: reqNumber,
-        description: ledgerEntry.description
-      });
+      if (data.ledger_entry) {
+        const mappedLedger = mapDbLedgerRow(data.ledger_entry);
+        setLedgerEntries((prev) => [mappedLedger, ...prev.filter((e) => e.id !== mappedLedger.id)]);
+      }
+
+      if (data.wallet) {
+        setDbWalletRow(mapDbWalletRow(data.wallet, user.id));
+      }
+
+      return { success: true, request: mappedRequest };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to submit withdrawal request' };
     }
-
-    setAllWithdrawals((prev) => [newRequest, ...prev]);
-    setLedgerEntries((prev) => [ledgerEntry, ...prev]);
-    return { success: true, request: newRequest };
   };
 
   const adminUpdatePayout = async (
     input: AdminUpdatePayoutInput
   ): Promise<{ success: boolean; error?: string }> => {
     if (!isAdmin) return { success: false, error: 'Unauthorized: Admin privileges required.' };
+    if (!supabase) return { success: false, error: 'Database unavailable' };
 
     const target = allWithdrawals.find((w) => w.id === input.requestId);
     if (!target) return { success: false, error: 'Withdrawal request not found.' };
 
-    if (target.status === 'paid') {
-      return { success: false, error: 'This request has already been marked as Paid.' };
+    if (target.status === 'paid' || target.status === 'rejected' || target.status === 'cancelled') {
+      return { success: false, error: `This request is already in terminal status (${target.status}).` };
     }
 
     if (input.status === 'paid' && !input.transactionReference?.trim()) {
       return { success: false, error: 'Transaction Reference (UPI Ref ID or Bank UTR) is required.' };
     }
 
-    const oldStatus = target.status;
-    const nowIso = new Date().toISOString();
-
-    const updatedRequest: WithdrawalRequest = {
-      ...target,
-      status: input.status,
-      adminRemarks: input.adminRemarks?.trim() || target.adminRemarks,
-      rejectionReason: input.status === 'rejected' ? input.rejectionReason?.trim() : target.rejectionReason,
-      transactionReference: input.transactionReference?.trim() || target.transactionReference,
-      paymentProofUrl: input.paymentProofUrl?.trim() || target.paymentProofUrl,
-      processedBy: user?.id,
-      processedAt: nowIso,
-      updatedAt: nowIso
-    };
-
-    let ledgerDelta: WalletLedgerEntry | null = null;
-    if (input.status === 'paid') {
-      ledgerDelta = {
-        id: `led-${Date.now()}`,
-        affiliateId: target.affiliateId,
-        entryType: 'withdrawal_paid',
-        amount: target.amount,
-        balanceAfter: wallet.availableBalance,
-        referenceType: 'withdrawal_request',
-        referenceId: target.requestNumber,
-        description: `Withdrawal Paid: Ref ${input.transactionReference || 'N/A'}.`,
-        createdAt: nowIso
-      };
-    } else if (input.status === 'rejected' && oldStatus !== 'rejected') {
-      ledgerDelta = {
-        id: `led-${Date.now()}`,
-        affiliateId: target.affiliateId,
-        entryType: 'withdrawal_released',
-        amount: target.amount,
-        balanceAfter: wallet.availableBalance + target.amount,
-        referenceType: 'withdrawal_request',
-        referenceId: target.requestNumber,
-        description: `Withdrawal Rejected: Funds released. Reason: ${input.rejectionReason || 'Declined by Admin'}`,
-        createdAt: nowIso
-      };
+    if (input.status === 'rejected' && !input.rejectionReason?.trim()) {
+      return { success: false, error: 'Rejection reason is required.' };
     }
 
-    if (supabase) {
-      try {
-        const { error } = await supabase
-          .from('withdrawal_requests')
-          .update({
-            status: input.status,
-            admin_remarks: updatedRequest.adminRemarks,
-            rejection_reason: updatedRequest.rejectionReason,
-            transaction_reference: updatedRequest.transactionReference,
-            payment_proof_url: updatedRequest.paymentProofUrl,
-            processed_by: user?.id,
-            processed_at: nowIso,
-            updated_at: nowIso
-          })
-          .eq('id', target.id);
+    try {
+      const { data, error } = await supabase.rpc('admin_process_withdrawal_request', {
+        p_request_id: input.requestId,
+        p_new_status: input.status,
+        p_transaction_reference: input.transactionReference?.trim() || null,
+        p_admin_remarks: input.adminRemarks?.trim() || null,
+        p_rejection_reason: input.rejectionReason?.trim() || null,
+        p_payment_proof_url: input.paymentProofUrl?.trim() || null
+      });
 
-        if (error) return { success: false, error: error.message };
-
-        if (ledgerDelta) {
-          await supabase.from('wallet_ledger').insert({
-            affiliate_id: target.affiliateId,
-            entry_type: ledgerDelta.entryType,
-            amount: ledgerDelta.amount,
-            balance_after: ledgerDelta.balanceAfter,
-            reference_type: 'withdrawal_request',
-            reference_id: target.requestNumber,
-            description: ledgerDelta.description
-          });
-        }
-
-        // Record ClickBarry 5% platform fee entry when payout is completed
-        if (input.status === 'paid' && target.platformFeeAmount > 0) {
-          try {
-            await supabase.from('platform_fees').insert({
-              source_type: 'affiliate_withdrawal_fee',
-              reference_id: target.requestNumber,
-              user_id: target.affiliateId,
-              gross_amount: target.amount,
-              fee_percentage: target.platformFeePct || 5,
-              fee_amount: target.platformFeeAmount,
-              net_amount: target.netPayableAmount,
-              notes: `5% Withdrawal fee on Payout #${target.requestNumber} (UTR: ${input.transactionReference})`
-            });
-          } catch {}
-        }
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Failed to update payout' };
+      if (error || !data?.request) {
+        return { success: false, error: error?.message || 'Failed to update payout' };
       }
-    }
 
-    setAllWithdrawals((prev) => prev.map((w) => (w.id === target.id ? updatedRequest : w)));
-    if (ledgerDelta) setLedgerEntries((prev) => [ledgerDelta!, ...prev]);
-    return { success: true };
+      const mappedRequest = mapDbWithdrawalRow(data.request, settings.withdrawalFeePercentage ?? 5);
+      setAllWithdrawals((prev) => prev.map((w) => (w.id === mappedRequest.id ? mappedRequest : w)));
+
+      if (data.ledger_entry) {
+        const mappedLedger = mapDbLedgerRow(data.ledger_entry);
+        setLedgerEntries((prev) => [mappedLedger, ...prev.filter((e) => e.id !== mappedLedger.id)]);
+      }
+
+      if (data.wallet && target.affiliateId === user?.id) {
+        setDbWalletRow(mapDbWalletRow(data.wallet, target.affiliateId));
+      }
+
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to update payout' };
+    }
   };
 
   const updateSettings = async (
@@ -530,11 +438,10 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   ): Promise<{ success: boolean; error?: string }> => {
     if (!isAdmin) return { success: false, error: 'Unauthorized: Admin only.' };
     const merged: PayoutSettings = { ...settings, ...newSettings };
-    setSettings(merged);
 
     if (supabase) {
       try {
-        await supabase.from('payout_settings').upsert({
+        const { error } = await supabase.from('payout_settings').upsert({
           id: 'default',
           min_withdrawal_amount: merged.minWithdrawalAmount,
           max_withdrawal_amount: merged.maxWithdrawalAmount,
@@ -544,9 +451,13 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           is_withdrawals_enabled: merged.isWithdrawalsEnabled,
           updated_at: new Date().toISOString()
         });
-      } catch {}
+        if (error) return { success: false, error: error.message };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Failed to save payout settings' };
+      }
     }
 
+    setSettings(merged);
     return { success: true };
   };
 

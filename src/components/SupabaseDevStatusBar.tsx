@@ -31,6 +31,7 @@ export const SupabaseDevStatusBar: React.FC = () => {
   const [inputUrl, setInputUrl] = useState(validSupabaseUrl || 'https://xhkverrkjhfqrvqraafb.supabase.co');
   const [inputKey, setInputKey] = useState(validSupabaseAnonKey || 'sb_publishable_H3MSli5qkJObuqu-_DBPJQ_LEEdPCGg');
   const [showConfigForm, setShowConfigForm] = useState(false);
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
 
   // Automatically test connection on mount
   useEffect(() => {
@@ -250,7 +251,7 @@ export const SupabaseDevStatusBar: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="font-bold text-pink-300 flex items-center gap-1.5">
                   <Database className="w-4 h-4 text-pink-400" />
-                  <span>Phase 3 Step 2: SQL Migration (clickbarry_phase3_schema.sql)</span>
+                  <span>Supabase SQL Migration (clickbarry_referral_system_migration.sql)</span>
                 </span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   status?.tableExists ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/50' : 'bg-amber-950 text-amber-300 border border-amber-500/50'
@@ -260,161 +261,26 @@ export const SupabaseDevStatusBar: React.FC = () => {
               </div>
 
               <p className="text-[11px] text-slate-300 leading-relaxed">
-                Supabase database schema तैयार है! इसमें <strong>profiles</strong>, <strong>products</strong>, <strong>product_events</strong>, Row Level Security (RLS), और <strong>product-images</strong> स्टोरेज बकेट शामिल हैं।
+                Run <strong>clickbarry_referral_system_migration.sql</strong> (or <strong>clickbarry_repair_migration_v2.sql</strong> on existing DBs) in Supabase SQL Editor for hardened RLS, Razorpay verification, and wallet accounting.
               </p>
+
+              {copyNotice && (
+                <div className="p-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/50 text-emerald-200 text-[11px] font-semibold">
+                  {copyNotice}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
-                    const fullSql = `-- ============================================================================
--- ClickBarry - Phase 3 Step 2 Database Schema & Security Migration
--- Target Database: Supabase PostgreSQL (Project ID: xhkverrkjhfqrvqraafb)
--- ============================================================================
-
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
--- 1. PROFILES TABLE
-CREATE TABLE IF NOT EXISTS public.profiles (
-  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-  full_name TEXT,
-  email TEXT,
-  created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
-);
-
-ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
-CREATE POLICY "Users can view own profile"
-  ON public.profiles FOR SELECT TO authenticated
-  USING (auth.uid() = id);
-
-DROP POLICY IF EXISTS "Users can insert own profile" ON public.profiles;
-CREATE POLICY "Users can insert own profile"
-  ON public.profiles FOR INSERT TO authenticated
-  WITH CHECK (auth.uid() = id);
-
-DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
-CREATE POLICY "Users can update own profile"
-  ON public.profiles FOR UPDATE TO authenticated
-  USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
-
--- 2. PROFILE CREATION TRIGGER ON SIGNUP
-CREATE OR REPLACE FUNCTION public.handle_new_user()
-RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
-BEGIN
-  INSERT INTO public.profiles (id, email, full_name)
-  VALUES (
-    NEW.id,
-    NEW.email,
-    COALESCE(NEW.raw_user_meta_data->>'full_name', NEW.raw_user_meta_data->>'name', split_part(NEW.email, '@', 1))
-  )
-  ON CONFLICT (id) DO UPDATE
-  SET email = EXCLUDED.email,
-      full_name = COALESCE(EXCLUDED.full_name, public.profiles.full_name),
-      updated_at = timezone('utc'::text, now());
-  RETURN NEW;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
-CREATE TRIGGER on_auth_user_created
-  AFTER INSERT ON auth.users
-  FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
-
--- 3. PRODUCTS TABLE
-CREATE TABLE IF NOT EXISTS public.products (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  seller_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  image_url TEXT,
-  price NUMERIC(10, 2) NOT NULL CHECK (price >= 0),
-  description TEXT,
-  category TEXT NOT NULL,
-  original_url TEXT,
-  status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published')),
-  created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
-);
-
-ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Public can view published products" ON public.products;
-CREATE POLICY "Public can view published products"
-  ON public.products FOR SELECT
-  USING (status = 'published' OR (auth.role() = 'authenticated' AND auth.uid() = seller_id));
-
-DROP POLICY IF EXISTS "Sellers can create products" ON public.products;
-CREATE POLICY "Sellers can create products"
-  ON public.products FOR INSERT TO authenticated
-  WITH CHECK (auth.uid() = seller_id);
-
-DROP POLICY IF EXISTS "Sellers can update own products" ON public.products;
-CREATE POLICY "Sellers can update own products"
-  ON public.products FOR UPDATE TO authenticated
-  USING (auth.uid() = seller_id) WITH CHECK (auth.uid() = seller_id);
-
-DROP POLICY IF EXISTS "Sellers can delete own products" ON public.products;
-CREATE POLICY "Sellers can delete own products"
-  ON public.products FOR DELETE TO authenticated
-  USING (auth.uid() = seller_id);
-
--- 4. PRODUCT_EVENTS TABLE
-CREATE TABLE IF NOT EXISTS public.product_events (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
-  event_type TEXT NOT NULL CHECK (event_type IN ('view', 'shop_click')),
-  created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
-);
-
-ALTER TABLE public.product_events ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Visitors can record product events" ON public.product_events;
-CREATE POLICY "Visitors can record product events"
-  ON public.product_events FOR INSERT
-  WITH CHECK (
-    EXISTS (SELECT 1 FROM public.products WHERE products.id = product_events.product_id AND products.status = 'published')
-  );
-
-DROP POLICY IF EXISTS "Sellers can view own product events" ON public.product_events;
-CREATE POLICY "Sellers can view own product events"
-  ON public.product_events FOR SELECT TO authenticated
-  USING (
-    EXISTS (SELECT 1 FROM public.products WHERE products.id = product_events.product_id AND products.seller_id = auth.uid())
-  );
-
--- 5. INDEXES
-CREATE INDEX IF NOT EXISTS idx_products_seller_id ON public.products(seller_id);
-CREATE INDEX IF NOT EXISTS idx_products_category ON public.products(category);
-CREATE INDEX IF NOT EXISTS idx_products_status ON public.products(status);
-CREATE INDEX IF NOT EXISTS idx_products_created_at ON public.products(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_product_events_product_id ON public.product_events(product_id);
-CREATE INDEX IF NOT EXISTS idx_product_events_type_created ON public.product_events(event_type, created_at DESC);
-
--- 6. STORAGE BUCKET 'product-images'
-INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-VALUES ('product-images', 'product-images', true, 5242880, ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
-ON CONFLICT (id) DO UPDATE SET public = true;
-
-DROP POLICY IF EXISTS "Public can view product images" ON storage.objects;
-CREATE POLICY "Public can view product images" ON storage.objects FOR SELECT USING (bucket_id = 'product-images');
-
-DROP POLICY IF EXISTS "Authenticated users can upload product images" ON storage.objects;
-CREATE POLICY "Authenticated users can upload product images" ON storage.objects FOR INSERT TO authenticated
-WITH CHECK (bucket_id = 'product-images' AND (auth.uid())::text = (storage.foldername(name))[1]);
-
-DROP POLICY IF EXISTS "Users can delete own product images" ON storage.objects;
-CREATE POLICY "Users can delete own product images" ON storage.objects FOR DELETE TO authenticated
-USING (bucket_id = 'product-images' AND (auth.uid())::text = (storage.foldername(name))[1]);
-`;
-                    navigator.clipboard.writeText(fullSql);
-                    alert('Complete SQL Migration Copied to Clipboard! Now open Supabase Dashboard > SQL Editor, paste and click RUN.');
+                    navigator.clipboard.writeText('clickbarry_referral_system_migration.sql');
+                    setCopyNotice('Migration filename copied! Run clickbarry_referral_system_migration.sql or clickbarry_repair_migration_v2.sql inside Supabase SQL Editor.');
                   }}
                   className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 hover:from-pink-600 hover:to-rose-700 text-white font-bold text-[11px] shadow-sm flex items-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>Copy Complete SQL Migration</span>
+                  <span>Copy Migration Filename</span>
                 </button>
 
                 <a

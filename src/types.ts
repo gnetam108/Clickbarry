@@ -210,12 +210,15 @@ export interface AffiliateWallet {
   availableBalance: number;
   totalWithdrawn: number;
   totalPaid: number;
+  clawbackDeficitBalance?: number;
+  totalReversedAmount?: number;
   lastUpdatedAt: string;
 }
 
 export type LedgerEntryType =
   | 'commission_approved'
   | 'commission_pending'
+  | 'commission_reversed'
   | 'withdrawal_reserved'
   | 'withdrawal_released'
   | 'withdrawal_paid'
@@ -483,7 +486,11 @@ export interface ReferralFraudLogRecord {
     | 'suspended_referrer_blocked'
     | 'commission_reversed'
     | 'referral_blocked_by_admin'
-    | 'rapid_referral_anomaly';
+    | 'rapid_referral_anomaly'
+    | 'unverified_payment_blocked'
+    | 'payment_ownership_mismatch'
+    | 'duplicate_membership_activation_blocked'
+    | 'wallet_accounting_discrepancy';
   severity: 'low' | 'medium' | 'high' | 'critical';
   details: string;
   resolved: boolean;

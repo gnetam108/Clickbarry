@@ -5,7 +5,7 @@ import { useProducts } from '../context/ProductContext';
 import { useHybridAffiliate } from '../context/HybridAffiliateContext';
 import { useWallet } from '../context/WalletContext';
 import { useReferrals } from '../context/ReferralContext';
-import { calculateWithdrawalBreakdown } from '../lib/fees';
+import { calculateWithdrawalBreakdown, formatLedgerEntryDisplay } from '../lib/fees';
 import { PromoteProductModal } from '../components/PromoteProductModal';
 import { WithdrawalRequestModal } from '../components/WithdrawalRequestModal';
 import {
@@ -913,6 +913,15 @@ export const AffiliateDashboardPage: React.FC<AffiliateDashboardPageProps> = ({
               </div>
             </div>
 
+            {(wallet.clawbackDeficitBalance || 0) > 0 && (
+              <div className="bg-amber-950/60 border border-amber-500/50 rounded-2xl p-4 flex items-center justify-between gap-4 text-xs text-amber-200">
+                <div>
+                  <span className="font-bold text-amber-300 block">Pending Clawback Deficit Balance: ₹{wallet.clawbackDeficitBalance?.toLocaleString()}</span>
+                  <span className="text-amber-200/80">Future approved earnings will automatically settle this reversal adjustment before adding spendable funds.</span>
+                </div>
+              </div>
+            )}
+
             <div className="bg-[#140b33] rounded-2xl border border-purple-900/60 p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-base text-white">Wallet Transaction Ledger</h3>
@@ -938,18 +947,29 @@ export const AffiliateDashboardPage: React.FC<AffiliateDashboardPageProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-purple-900/40">
-                      {ledgerEntries.map((entry) => (
-                        <tr key={entry.id}>
-                          <td className="py-3 px-4 font-mono text-pink-300">{entry.entryType}</td>
-                          <td className={`py-3 px-4 font-bold ${entry.amount >= 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
-                            {entry.amount >= 0 ? `+₹${entry.amount}` : `-₹${Math.abs(entry.amount)}`}
-                          </td>
-                          <td className="py-3 px-4 text-slate-300">{entry.description}</td>
-                          <td className="py-3 px-4 text-slate-400">
-                            {new Date(entry.createdAt).toLocaleDateString()}
-                          </td>
-                        </tr>
-                      ))}
+                      {ledgerEntries.map((entry) => {
+                        const display = formatLedgerEntryDisplay(entry);
+                        const colorClass =
+                          display.tone === 'red'
+                            ? 'text-red-400'
+                            : display.tone === 'amber'
+                            ? 'text-amber-300'
+                            : display.tone === 'cyan'
+                            ? 'text-cyan-300'
+                            : 'text-emerald-400';
+                        return (
+                          <tr key={entry.id}>
+                            <td className="py-3 px-4 font-mono text-pink-300">{entry.entryType}</td>
+                            <td className={`py-3 px-4 font-bold ${colorClass}`}>
+                              {display.formattedAmount}
+                            </td>
+                            <td className="py-3 px-4 text-slate-300">{entry.description}</td>
+                            <td className="py-3 px-4 text-slate-400">
+                              {new Date(entry.createdAt).toLocaleDateString()}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1165,7 +1185,7 @@ export const AffiliateDashboardPage: React.FC<AffiliateDashboardPageProps> = ({
                         <th className="py-3 px-4">Request #</th>
                         <th className="py-3 px-4">Method</th>
                         <th className="py-3 px-4">Gross</th>
-                        <th className="py-3 px-4">5% Fee</th>
+                        <th className="py-3 px-4">{settings.withdrawalFeePercentage ?? 5}% Fee</th>
                         <th className="py-3 px-4">Net Payable</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4">UTR / Reference</th>

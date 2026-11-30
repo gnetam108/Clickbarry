@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useWallet } from '../context/WalletContext';
 import { useProducts } from '../context/ProductContext';
 import {
@@ -44,6 +44,18 @@ export const WithdrawalRequestModal: React.FC<WithdrawalRequestModalProps> = ({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setError(null);
+      setIsSubmitting(false);
+      setAmount(
+        wallet.availableBalance >= settings.minWithdrawalAmount
+          ? Math.min(wallet.availableBalance, settings.minWithdrawalAmount)
+          : ''
+      );
+    }
+  }, [isOpen, wallet.availableBalance, settings.minWithdrawalAmount]);
 
   if (!isOpen) return null;
 
@@ -115,11 +127,15 @@ export const WithdrawalRequestModal: React.FC<WithdrawalRequestModalProps> = ({
         `Withdrawal #${res.request.requestNumber} submitted: ₹${bd.grossAmount} gross (₹${bd.feeAmount} fee → ₹${bd.netPayable} net payout).`,
         'success'
       );
+      setAmount('');
+      setError(null);
       onClose();
     } else {
       setError(res.error || 'Failed to submit withdrawal request.');
     }
   };
+
+  const maxWithdrawable = Math.max(0, Math.min(wallet.availableBalance, settings.maxWithdrawalAmount));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-in fade-in">
@@ -143,6 +159,15 @@ export const WithdrawalRequestModal: React.FC<WithdrawalRequestModalProps> = ({
           </p>
         </div>
 
+        {(wallet.clawbackDeficitBalance || 0) > 0 && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-950/70 border border-amber-500/60 text-amber-200 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              An outstanding clawback adjustment of <strong>₹{wallet.clawbackDeficitBalance?.toLocaleString()}</strong> is currently held against future earnings before additional payouts can be requested.
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="mb-4 p-3 rounded-xl bg-red-950/80 border border-red-500 text-red-200 text-xs font-semibold flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
@@ -157,10 +182,10 @@ export const WithdrawalRequestModal: React.FC<WithdrawalRequestModalProps> = ({
               <span>Withdrawal Amount (₹) <span className="text-pink-500">*</span></span>
               <button
                 type="button"
-                onClick={() => setAmount(wallet.availableBalance)}
+                onClick={() => setAmount(maxWithdrawable)}
                 className="text-[11px] text-pink-400 font-bold hover:underline cursor-pointer"
               >
-                Withdraw All (₹{wallet.availableBalance})
+                Withdraw All (₹{maxWithdrawable})
               </button>
             </label>
             <div className="relative">

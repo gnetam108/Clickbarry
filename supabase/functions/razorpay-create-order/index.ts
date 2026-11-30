@@ -282,7 +282,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // Append immutable audit trail entry
-    await supabaseAdmin.from("razorpay_transactions").insert({
+    const { error: txAuditErr } = await supabaseAdmin.from("razorpay_transactions").insert({
       membership_payment_id: intentRow.id,
       seller_id: sellerId,
       razorpay_order_id: rzpOrder.id,
@@ -295,6 +295,9 @@ Deno.serve(async (req: Request) => {
       verification_source: "edge_order_create",
       raw_payload: rzpOrder,
     });
+    if (txAuditErr && txAuditErr.code !== "23505") {
+      console.warn("razorpay_transactions order_created audit warning:", txAuditErr.message);
+    }
 
     // Return ONLY safe public fields (never RAZORPAY_KEY_SECRET)
     return jsonResponse(req, 200, {

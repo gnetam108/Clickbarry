@@ -1,3 +1,5 @@
+import type { AffiliateWallet, LedgerEntryType, WalletLedgerEntry, WithdrawalRequest } from '../types';
+
 export interface SellerSaleBreakdown {
   price: number;
   affiliateCommissionRate: number;
@@ -210,3 +212,168 @@ export const buildReferralUrl = (referralCode: string, origin?: string): string 
   const base = (origin || defaultOrigin).replace(/\/+$/, '');
   return `${base}/?ref=${encodeURIComponent(cleanCode)}`;
 };
+
+export interface LedgerEntryDisplay {
+  isDebit: boolean;
+  isNeutralRelease: boolean;
+  sign: '+' | '-';
+  formattedAmount: string;
+  tone: 'emerald' | 'amber' | 'red' | 'cyan';
+  label: string;
+}
+
+const formatInr = (val: number): string =>
+  Math.abs(val).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+/**
+ * Formats wallet_ledger rows accurately even though DB stores positive `amount > 0`
+ * for debit entry types (`withdrawal_reserved`, `withdrawal_paid`, `commission_reversed`).
+ */
+export const formatLedgerEntryDisplay = (entry: {
+  entryType: LedgerEntryType | string;
+  amount: number;
+}): LedgerEntryDisplay => {
+  const rawAmt = Number(entry.amount) || 0;
+  const absAmt = Math.abs(rawAmt);
+  const formatted = formatInr(absAmt);
+
+  switch (entry.entryType) {
+    case 'withdrawal_reserved':
+      return {
+        isDebit: true,
+        isNeutralRelease: false,
+        sign: '-',
+        formattedAmount: `-₹${formatted}`,
+        tone: 'amber',
+        label: 'Reserved for Payout'
+      };
+    case 'withdrawal_paid':
+      return {
+        isDebit: true,
+        isNeutralRelease: false,
+        sign: '-',
+        formattedAmount: `-₹${formatted}`,
+        tone: 'red',
+        label: 'Payout Settled'
+      };
+    case 'commission_reversed':
+      return {
+        isDebit: true,
+        isNeutralRelease: false,
+        sign: '-',
+        formattedAmount: `-₹${formatted}`,
+        tone: 'red',
+        label: 'Commission Reversed'
+      };
+    case 'withdrawal_released':
+      return {
+        isDebit: false,
+        isNeutralRelease: true,
+        sign: '+',
+        formattedAmount: `+₹${formatted}`,
+        tone: 'cyan',
+        label: 'Reserve Released'
+      };
+    case 'commission_pending':
+      return {
+        isDebit: false,
+        isNeutralRelease: false,
+        sign: '+',
+        formattedAmount: `+₹${formatted}`,
+        tone: 'amber',
+        label: 'Pending Commission'
+      };
+    case 'admin_adjustment':
+      if (rawAmt < 0) {
+        return {
+          isDebit: true,
+          isNeutralRelease: false,
+          sign: '-',
+          formattedAmount: `-₹${formatted}`,
+          tone: 'red',
+          label: 'Admin Debit'
+        };
+      }
+      return {
+        isDebit: false,
+        isNeutralRelease: false,
+        sign: '+',
+        formattedAmount: `+₹${formatted}`,
+        tone: 'emerald',
+        label: 'Admin Adjustment'
+      };
+    case 'commission_approved':
+    default:
+      return {
+        isDebit: rawAmt < 0,
+        isNeutralRelease: false,
+        sign: rawAmt < 0 ? '-' : '+',
+        formattedAmount: `${rawAmt < 0 ? '-' : '+'}₹${formatted}`,
+        tone: rawAmt < 0 ? 'red' : 'emerald',
+        label: 'Commission Approved'
+      };
+  }
+};
+
+/**
+ * Pure wallet summary calculation used as fallback when no `affiliate_wallets` row exists yet.
+ * Subtracts `commission_reversed` and `paid` withdrawals cleanly and exposes clawback deficit.
+ */
+export const computeFallbackWalletSummary = (params: {
+  affiliateId: string;
+  ledgerEntries: Pick<WalletLedgerEntry, 'affiliateId' | 'entryType' | 'amount'>[];
+  withdrawals: Pick<WithdrawalRequest, 'affiliateId' | 'status' | 'amount'>[];
+}): AffiliateWallet => {
+  const { affiliateId, ledgerEntries, withdrawals } = params;
+  const userLedger = ledgerEntries.filter((e) => e.affiliateId === affiliateId);
+  const userWithdrawals = withdrawals.filter((w) => w.affiliateId === affiliateId);
+
+  const approvedCredits = round2(
+    userLedger
+      .filter((e) => e.entryType === 'commission_approved' || (e.entryType === 'admin_adjustment' && e.amount > 0))
+      .reduce((sum, e) => sum + Math.abs(Number(e.amount) || 0), 0)
+  );
+
+  const reversedDebits = round2(
+    userLedger
+      .filter((e) => e.entryType === 'commission_reversed' || (e.entryType === 'admin_adjustment' && e.amount < 0))
+      .reduce((sum, e) => sum + Math.abs(Number(e.amount) || 0), 0)
+  );
+
+  const pendingCredits = round2(
+    userLedger
+      .filter((e) => e.entryType === 'commission_pending')
+      .reduce((sum, e) => sum + Math.abs(Number(e.amount) || 0), 0)
+  );
+
+  const reserved = round2(
+    userWithdrawals
+      .filter((w) => w.status === 'pending' || w.status === 'approved' || w.status === 'processing')
+      .reduce((sum, w) => sum + (Number(w.amount) || 0), 0)
+  );
+
+  const totalPaid = round2(
+    userWithdrawals
+      .filter((w) => w.status === 'paid')
+      .reduce((sum, w) => sum + (Number(w.amount) || 0), 0)
+  );
+
+  const netApproved = round2(approvedCredits - reversedDebits - totalPaid);
+  const totalApprovedEarnings = netApproved >= 0 ? netApproved : 0;
+  const clawbackDeficitBalance = netApproved < 0 ? round2(Math.abs(netApproved)) : 0;
+  const availableBalance = Math.max(0, round2(totalApprovedEarnings - reserved - clawbackDeficitBalance));
+
+  return {
+    affiliateId,
+    totalApprovedEarnings,
+    pendingCommission: pendingCredits,
+    reservedBalance: reserved,
+    availableBalance,
+    totalWithdrawn: totalPaid,
+    totalPaid,
+    clawbackDeficitBalance,
+    totalReversedAmount: reversedDebits,
+    lastUpdatedAt: new Date().toISOString()
+  };
+};
+

@@ -86,6 +86,26 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+async function safeLogFraud(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  entry: {
+    user_id: string | null;
+    event_type: string;
+    severity: "low" | "medium" | "high" | "critical";
+    details: string;
+    metadata: Record<string, unknown>;
+  }
+) {
+  try {
+    const { error } = await supabaseAdmin.from("referral_fraud_logs").insert(entry);
+    if (error) {
+      console.warn("referral_fraud_logs insert warning:", error.message);
+    }
+  } catch (err) {
+    console.warn("referral_fraud_logs insert exception:", err);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: getCorsHeaders(req) });
@@ -171,7 +191,7 @@ Deno.serve(async (req: Request) => {
     );
 
     if (!timingSafeHexEqual(expectedSignature, razorpaySignature)) {
-      await supabaseAdmin.from("referral_fraud_logs").insert({
+      await safeLogFraud(supabaseAdmin, {
         user_id: sellerId,
         event_type: "unverified_payment_blocked",
         severity: "critical",
@@ -199,7 +219,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (orderRow.seller_id !== sellerId) {
-      await supabaseAdmin.from("referral_fraud_logs").insert({
+      await safeLogFraud(supabaseAdmin, {
         user_id: sellerId,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
@@ -229,7 +249,7 @@ Deno.serve(async (req: Request) => {
       existingPayRow &&
       (existingPayRow.seller_id !== sellerId || existingPayRow.razorpay_order_id !== razorpayOrderId)
     ) {
-      await supabaseAdmin.from("referral_fraud_logs").insert({
+      await safeLogFraud(supabaseAdmin, {
         user_id: sellerId,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
@@ -279,7 +299,7 @@ Deno.serve(async (req: Request) => {
     const paymentNotesSellerId = String(rzpPayment?.notes?.seller_id || "").trim();
 
     if (paymentOrderId !== razorpayOrderId) {
-      await supabaseAdmin.from("referral_fraud_logs").insert({
+      await safeLogFraud(supabaseAdmin, {
         user_id: sellerId,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
@@ -293,7 +313,7 @@ Deno.serve(async (req: Request) => {
       orderNotesSellerId !== sellerId ||
       (paymentNotesSellerId && paymentNotesSellerId !== sellerId)
     ) {
-      await supabaseAdmin.from("referral_fraud_logs").insert({
+      await safeLogFraud(supabaseAdmin, {
         user_id: sellerId,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
@@ -316,6 +336,20 @@ Deno.serve(async (req: Request) => {
       paymentAmount !== MEMBERSHIP_AMOUNT_PAISE ||
       paymentCurrency !== MEMBERSHIP_CURRENCY
     ) {
+      await safeLogFraud(supabaseAdmin, {
+        user_id: sellerId,
+        event_type: "unverified_payment_blocked",
+        severity: "critical",
+        details: "Blocked Razorpay membership payment with invalid amount or currency.",
+        metadata: {
+          razorpay_order_id: razorpayOrderId,
+          razorpay_payment_id: razorpayPaymentId,
+          order_amount: orderAmount,
+          order_currency: orderCurrency,
+          payment_amount: paymentAmount,
+          payment_currency: paymentCurrency,
+        },
+      });
       return jsonResponse(req, 400, {
         success: false,
         error: "Order/payment amount & currency must be exactly 99900 paise (₹999 INR).",

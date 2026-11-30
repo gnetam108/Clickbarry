@@ -165,10 +165,9 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [salesLedger, setSalesLedger] = useState<SaleRecord[]>([]);
   const [adminReferralCommissions, setAdminReferralCommissions] = useState<ReferralCommissionRecord[]>([]);
 
-  // Strict server/DB-backed Super Admin check
+  // Strict server/DB-backed Super Admin check (single source of truth in AuthContext)
   const isSuperAdmin = useMemo(() => {
-    if (!user || !user.email) return false;
-    return isAdmin || user.email.toLowerCase().trim() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+    return Boolean(user && isAdmin);
   }, [user, isAdmin]);
 
   const adminRole: AdminRole = isSuperAdmin ? 'super_admin' : 'admin';
@@ -670,7 +669,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateCategory = async (id: string, updates: Partial<PlatformCategory>): Promise<{ success: boolean; error?: string }> => {
     if (!isSuperAdmin) return { success: false, error: 'Unauthorized' };
     if (supabase) {
-      await supabase
+      const { error } = await supabase
         .from('categories')
         .update({
           name: updates.name,
@@ -681,6 +680,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           display_order: updates.displayOrder
         })
         .eq('id', id);
+      if (error) return { success: false, error: error.message };
     }
 
     setRawCategories((prev) => prev.map((c) => (c.id === id ? { ...c, ...updates, updatedAt: new Date().toISOString() } : c)));
@@ -693,7 +693,8 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!isSuperAdmin) return { success: false, error: 'Unauthorized' };
     const target = rawCategories.find((c) => c.id === id);
     if (supabase) {
-      await supabase.from('categories').delete().eq('id', id);
+      const { error } = await supabase.from('categories').delete().eq('id', id);
+      if (error) return { success: false, error: error.message };
     }
 
     setRawCategories((prev) => prev.filter((c) => c.id !== id));
@@ -743,15 +744,14 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const { error } = await supabase.from('website_settings').upsert(payload);
       if (error) return { success: false, error: error.message };
 
-      try {
-        await supabase.from('payout_settings').upsert({
-          id: 'default',
-          min_withdrawal_amount: merged.minWithdrawalAmount,
-          max_withdrawal_amount: merged.maxWithdrawalAmount,
-          withdrawal_fee_percentage: merged.withdrawalFeePercentage,
-          updated_at: merged.updatedAt
-        });
-      } catch {}
+      const { error: payoutErr } = await supabase.from('payout_settings').upsert({
+        id: 'default',
+        min_withdrawal_amount: merged.minWithdrawalAmount,
+        max_withdrawal_amount: merged.maxWithdrawalAmount,
+        withdrawal_fee_percentage: merged.withdrawalFeePercentage,
+        updated_at: merged.updatedAt
+      });
+      if (payoutErr) return { success: false, error: payoutErr.message };
     }
 
     setSettings(merged);

@@ -525,7 +525,7 @@ CREATE TABLE IF NOT EXISTS public.affiliate_wallets (
   total_approved_earnings NUMERIC NOT NULL DEFAULT 0,
   pending_commission NUMERIC NOT NULL DEFAULT 0,
   reserved_balance NUMERIC NOT NULL DEFAULT 0,
-  available_balance NUMERIC GENERATED ALWAYS AS (GREATEST(0, total_approved_earnings - reserved_balance)) STORED,
+  available_balance NUMERIC GENERATED ALWAYS AS (GREATEST(0::numeric, ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2))) STORED,
   total_paid NUMERIC NOT NULL DEFAULT 0,
   clawback_deficit_balance NUMERIC(12,2) NOT NULL DEFAULT 0,
   total_reversed_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -542,6 +542,45 @@ ALTER TABLE public.affiliate_wallets
   ADD COLUMN IF NOT EXISTS total_reversed_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+-- Safely upgrade generated available_balance expression to subtract clawback_deficit_balance
+-- using information_schema only (no pg_constraint, no DROP TABLE, no CASCADE).
+DO $$
+DECLARE
+  v_gen_expr TEXT;
+  v_dep_views TEXT;
+BEGIN
+  SELECT c.generation_expression
+  INTO v_gen_expr
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public'
+    AND c.table_name = 'affiliate_wallets'
+    AND c.column_name = 'available_balance';
+
+  IF v_gen_expr IS NULL THEN
+    ALTER TABLE public.affiliate_wallets
+      ADD COLUMN available_balance NUMERIC GENERATED ALWAYS AS (
+        GREATEST(0::numeric, ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2))
+      ) STORED;
+  ELSIF v_gen_expr NOT ILIKE '%clawback_deficit_balance%' THEN
+    SELECT STRING_AGG(DISTINCT vcu.view_schema || '.' || vcu.view_name, ', ')
+    INTO v_dep_views
+    FROM information_schema.view_column_usage vcu
+    WHERE vcu.table_schema = 'public'
+      AND vcu.table_name = 'affiliate_wallets'
+      AND vcu.column_name = 'available_balance';
+
+    IF v_dep_views IS NOT NULL THEN
+      RAISE EXCEPTION 'Cannot update affiliate_wallets.available_balance while dependent views exist: %. Update only those views manually first.', v_dep_views;
+    END IF;
+
+    ALTER TABLE public.affiliate_wallets DROP COLUMN available_balance;
+    ALTER TABLE public.affiliate_wallets
+      ADD COLUMN available_balance NUMERIC GENERATED ALWAYS AS (
+        GREATEST(0::numeric, ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2))
+      ) STORED;
+  END IF;
+END $$;
 
 -- Inspect affiliate_wallets constraints safely; NEVER drops existing constraints.
 -- Adds missing non-negative balance checks only when both the exact named constraint and equivalent check are missing.
@@ -1604,7 +1643,7 @@ BEGIN
     RETURNING
       total_approved_earnings,
       clawback_deficit_balance,
-      ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2)
+      GREATEST(0::numeric, ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2))
     INTO v_new_approved, v_new_deficit, v_new_spendable;
 
     IF v_deficit_offset > 0 THEN
@@ -1620,24 +1659,24 @@ BEGIN
       );
     END IF;
 
-    -- Insert positive ledger row reflecting net approved addition (guard keeps sync trigger from double-adding)
-    IF v_net_credit > 0 THEN
-      PERFORM set_config('clickbarry.wallet_synced_in_fn', 'on', true);
-      INSERT INTO public.wallet_ledger (
-        wallet_id, affiliate_id, entry_type, amount, balance_after,
-        reference_type, reference_id, description
-      ) VALUES (
-        v_wallet.id, p_affiliate_id, 'commission_approved', v_net_credit, COALESCE(v_new_spendable, v_net_credit),
-        p_reference_type, p_reference_id,
-        CASE
-          WHEN v_deficit_offset > 0 THEN
-            COALESCE(NULLIF(TRIM(p_description), ''), 'Referral commission credited') ||
-            ' (₹' || v_deficit_offset || ' applied to clawback deficit)'
-          ELSE COALESCE(NULLIF(TRIM(p_description), ''), 'Referral commission credited')
-        END
-      );
-      PERFORM set_config('clickbarry.wallet_synced_in_fn', 'off', true);
-    END IF;
+    -- Always record the GROSS positive approved reward in wallet_ledger so
+    -- SUM(commission_approved + admin_adjustment) - SUM(commission_reversed) - SUM(paid)
+    -- reconciles accurately across deficit recoveries without double-subtracting reversals.
+    PERFORM set_config('clickbarry.wallet_synced_in_fn', 'on', true);
+    INSERT INTO public.wallet_ledger (
+      wallet_id, affiliate_id, entry_type, amount, balance_after,
+      reference_type, reference_id, description
+    ) VALUES (
+      v_wallet.id, p_affiliate_id, 'commission_approved', v_amt, COALESCE(v_new_spendable, 0),
+      p_reference_type, p_reference_id,
+      CASE
+        WHEN v_deficit_offset > 0 THEN
+          COALESCE(NULLIF(TRIM(p_description), ''), 'Referral commission credited') ||
+          ' (₹' || v_deficit_offset || ' applied to clawback deficit; net spendable added: ₹' || v_net_credit || ')'
+        ELSE COALESCE(NULLIF(TRIM(p_description), ''), 'Referral commission credited')
+      END
+    );
+    PERFORM set_config('clickbarry.wallet_synced_in_fn', 'off', true);
 
   ELSIF p_action = 'reverse_pending' THEN
     v_deducted := ROUND(LEAST(v_amt, GREATEST(0, COALESCE(v_wallet.pending_commission, 0))), 2);
@@ -1693,7 +1732,7 @@ BEGIN
     RETURNING
       total_approved_earnings,
       clawback_deficit_balance,
-      ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2)
+      GREATEST(0::numeric, ROUND(total_approved_earnings - reserved_balance - clawback_deficit_balance, 2))
     INTO v_new_approved, v_new_deficit, v_new_spendable;
 
     IF v_shortfall > 0 THEN
@@ -2030,15 +2069,30 @@ CREATE TRIGGER trg_protect_withdrawal_request_lifecycle
   FOR EACH ROW
   EXECUTE FUNCTION public.protect_withdrawal_request_lifecycle();
 
--- Conservative additive reconciliation of affiliate_wallets from historical wallet_ledger & withdrawal_requests
-DO $$
+-- Idempotent reconciliation helper (safe across deficit recoveries & historical ledgers)
+CREATE OR REPLACE FUNCTION public.reconcile_affiliate_wallets()
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
 DECLARE
   v_rec RECORD;
   v_net_approved NUMERIC;
   v_calc_approved NUMERIC;
   v_calc_deficit NUMERIC;
   v_existing RECORD;
+  v_reconciled_count INTEGER := 0;
 BEGIN
+  IF NOT (
+    session_user IN ('postgres', 'supabase_admin')
+    OR current_user = 'service_role'
+    OR COALESCE(auth.role(), '') = 'service_role'
+    OR public.is_admin()
+  ) THEN
+    RAISE EXCEPTION 'Unauthorized: only system/admin may run wallet reconciliation.';
+  END IF;
+
   FOR v_rec IN
     WITH all_affiliates AS (
       SELECT affiliate_id FROM public.affiliate_wallets
@@ -2079,7 +2133,8 @@ BEGIN
 
     SELECT * INTO v_existing
     FROM public.affiliate_wallets
-    WHERE affiliate_id = v_rec.affiliate_id;
+    WHERE affiliate_id = v_rec.affiliate_id
+    FOR UPDATE;
 
     -- Reconcile approved/deficit ONLY when ledger earnings/reversal history exists for this affiliate,
     -- so legacy direct wallet balances without prior ledger rows are never overwritten to zero.
@@ -2106,6 +2161,7 @@ BEGIN
           v_rec.affiliate_id::text,
           'Reconciled wallet from ledger/withdrawals. Old(approved=' || COALESCE(v_existing.total_approved_earnings, 0) ||
           ', reserved=' || COALESCE(v_existing.reserved_balance, 0) || ', paid=' || COALESCE(v_existing.total_paid, 0) ||
+          ', deficit=' || COALESCE(v_existing.clawback_deficit_balance, 0) ||
           ') -> New(approved=' || v_calc_approved || ', reserved=' || v_rec.active_reserved ||
           ', paid=' || v_rec.paid_total || ', deficit=' || v_calc_deficit || ')'
         );
@@ -2118,6 +2174,8 @@ BEGIN
             clawback_deficit_balance = v_calc_deficit,
             updated_at = NOW()
         WHERE affiliate_id = v_rec.affiliate_id;
+
+        v_reconciled_count := v_reconciled_count + 1;
       END IF;
     ELSIF v_rec.active_reserved > 0 OR v_rec.paid_total > 0 THEN
       IF ROUND(COALESCE(v_existing.reserved_balance, 0), 2) IS DISTINCT FROM v_rec.active_reserved
@@ -2127,10 +2185,424 @@ BEGIN
             total_paid = GREATEST(COALESCE(total_paid, 0), v_rec.paid_total),
             updated_at = NOW()
         WHERE affiliate_id = v_rec.affiliate_id;
+
+        v_reconciled_count := v_reconciled_count + 1;
       END IF;
     END IF;
   END LOOP;
-END $$;
+
+  RETURN v_reconciled_count;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.reconcile_affiliate_wallets() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reconcile_affiliate_wallets() TO authenticated, service_role;
+
+SELECT public.reconcile_affiliate_wallets();
+
+-- Atomic RPC: Authenticated affiliate submits withdrawal request + matching wallet_ledger reservation
+CREATE OR REPLACE FUNCTION public.submit_withdrawal_request(
+  p_amount NUMERIC,
+  p_payment_method TEXT,
+  p_upi_id TEXT DEFAULT NULL,
+  p_account_holder_name TEXT DEFAULT NULL,
+  p_bank_account_number TEXT DEFAULT NULL,
+  p_ifsc_code TEXT DEFAULT NULL,
+  p_bank_name TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID;
+  v_amt NUMERIC;
+  v_method TEXT;
+  v_req_num TEXT;
+  v_req public.withdrawal_requests%ROWTYPE;
+  v_wallet public.affiliate_wallets%ROWTYPE;
+  v_ledger public.wallet_ledger%ROWTYPE;
+  v_spendable NUMERIC;
+BEGIN
+  v_uid := auth.uid();
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required to submit a withdrawal request.';
+  END IF;
+
+  v_amt := ROUND(COALESCE(p_amount, 0), 2);
+  IF v_amt <= 0 THEN
+    RAISE EXCEPTION 'Withdrawal amount must be greater than zero.';
+  END IF;
+
+  v_method := LOWER(TRIM(COALESCE(p_payment_method, '')));
+  IF v_method NOT IN ('upi', 'bank_transfer') THEN
+    RAISE EXCEPTION 'Invalid payment method. Must be upi or bank_transfer.';
+  END IF;
+
+  IF v_method = 'upi' THEN
+    IF NULLIF(TRIM(COALESCE(p_upi_id, '')), '') IS NULL OR POSITION('@' IN TRIM(p_upi_id)) = 0 THEN
+      RAISE EXCEPTION 'Valid UPI ID is required.';
+    END IF;
+  ELSE
+    IF NULLIF(TRIM(COALESCE(p_account_holder_name, '')), '') IS NULL
+       OR LENGTH(TRIM(COALESCE(p_bank_account_number, ''))) < 8
+       OR LENGTH(TRIM(COALESCE(p_ifsc_code, ''))) < 9 THEN
+      RAISE EXCEPTION 'Complete bank account details and valid IFSC code are required.';
+    END IF;
+  END IF;
+
+  v_req_num := 'WDR-' || TO_CHAR(NOW(), 'YYYY') || '-' ||
+    LPAD((10000 + FLOOR(RANDOM() * 89999))::INT::TEXT, 5, '0') || '-' ||
+    UPPER(SUBSTRING(REPLACE(gen_random_uuid()::TEXT, '-', ''), 1, 4));
+
+  INSERT INTO public.withdrawal_requests (
+    request_number, affiliate_id, amount, payment_method,
+    upi_id, account_holder_name, bank_account_number, ifsc_code, bank_name, status
+  ) VALUES (
+    v_req_num,
+    v_uid,
+    v_amt,
+    v_method,
+    CASE WHEN v_method = 'upi' THEN TRIM(p_upi_id) ELSE NULL END,
+    CASE WHEN v_method = 'bank_transfer' THEN TRIM(p_account_holder_name) ELSE NULL END,
+    CASE WHEN v_method = 'bank_transfer' THEN TRIM(p_bank_account_number) ELSE NULL END,
+    CASE WHEN v_method = 'bank_transfer' THEN UPPER(TRIM(p_ifsc_code)) ELSE NULL END,
+    NULLIF(TRIM(COALESCE(p_bank_name, '')), ''),
+    'pending'
+  )
+  RETURNING * INTO v_req;
+
+  SELECT * INTO v_wallet
+  FROM public.affiliate_wallets
+  WHERE affiliate_id = v_uid;
+
+  v_spendable := GREATEST(0::numeric, ROUND(
+    COALESCE(v_wallet.total_approved_earnings, 0)
+    - COALESCE(v_wallet.reserved_balance, 0)
+    - COALESCE(v_wallet.clawback_deficit_balance, 0),
+    2
+  ));
+
+  INSERT INTO public.wallet_ledger (
+    wallet_id, affiliate_id, entry_type, amount, balance_after,
+    reference_type, reference_id, description, created_by
+  ) VALUES (
+    v_wallet.id,
+    v_uid,
+    'withdrawal_reserved',
+    v_req.amount,
+    v_spendable,
+    'withdrawal_request',
+    v_req.request_number,
+    'Reserved ₹' || v_req.amount || ' for Payout #' || v_req.request_number ||
+      ' (' || v_req.platform_fee_pct || '% fee: ₹' || v_req.platform_fee_amount ||
+      ', Net Payable: ₹' || v_req.net_payable_amount || ')',
+    v_uid
+  )
+  RETURNING * INTO v_ledger;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'request', to_jsonb(v_req),
+    'wallet', to_jsonb(v_wallet),
+    'ledger_entry', to_jsonb(v_ledger)
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.submit_withdrawal_request(NUMERIC, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.submit_withdrawal_request(NUMERIC, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated, service_role;
+
+-- Atomic RPC: Super Admin processes withdrawal payout + ledger settlement/release + platform fee log
+CREATE OR REPLACE FUNCTION public.admin_process_withdrawal_request(
+  p_request_id UUID,
+  p_new_status TEXT,
+  p_transaction_reference TEXT DEFAULT NULL,
+  p_admin_remarks TEXT DEFAULT NULL,
+  p_rejection_reason TEXT DEFAULT NULL,
+  p_payment_proof_url TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_admin_id UUID;
+  v_admin_email TEXT;
+  v_old public.withdrawal_requests%ROWTYPE;
+  v_req public.withdrawal_requests%ROWTYPE;
+  v_wallet public.affiliate_wallets%ROWTYPE;
+  v_ledger public.wallet_ledger%ROWTYPE;
+  v_has_ledger BOOLEAN := false;
+  v_spendable NUMERIC;
+  v_status TEXT;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: Super Admin privileges required.';
+  END IF;
+
+  v_admin_id := auth.uid();
+  v_status := LOWER(TRIM(COALESCE(p_new_status, '')));
+  IF v_status NOT IN ('approved', 'processing', 'paid', 'rejected') THEN
+    RAISE EXCEPTION 'Invalid payout status update: %', p_new_status;
+  END IF;
+
+  SELECT * INTO v_old
+  FROM public.withdrawal_requests
+  WHERE id = p_request_id
+  FOR UPDATE;
+
+  IF v_old.id IS NULL THEN
+    RAISE EXCEPTION 'Withdrawal request not found.';
+  END IF;
+
+  IF v_old.status IN ('paid', 'rejected', 'cancelled') THEN
+    RAISE EXCEPTION 'Withdrawal request % is already terminal (%).', v_old.request_number, v_old.status;
+  END IF;
+
+  IF v_status = 'paid' AND NULLIF(TRIM(COALESCE(p_transaction_reference, '')), '') IS NULL THEN
+    RAISE EXCEPTION 'Transaction Reference (UPI Ref ID or Bank UTR) is required to mark payout as Paid.';
+  END IF;
+
+  IF v_status = 'rejected' AND NULLIF(TRIM(COALESCE(p_rejection_reason, '')), '') IS NULL THEN
+    RAISE EXCEPTION 'Rejection reason is required when rejecting a withdrawal request.';
+  END IF;
+
+  UPDATE public.withdrawal_requests
+  SET status = v_status,
+      admin_remarks = COALESCE(NULLIF(TRIM(p_admin_remarks), ''), admin_remarks),
+      rejection_reason = CASE
+        WHEN v_status = 'rejected' THEN TRIM(p_rejection_reason)
+        ELSE rejection_reason
+      END,
+      transaction_reference = COALESCE(NULLIF(TRIM(p_transaction_reference), ''), transaction_reference),
+      payment_proof_url = COALESCE(NULLIF(TRIM(p_payment_proof_url), ''), payment_proof_url),
+      processed_by = v_admin_id,
+      processed_at = NOW(),
+      updated_at = NOW()
+  WHERE id = p_request_id
+  RETURNING * INTO v_req;
+
+  SELECT * INTO v_wallet
+  FROM public.affiliate_wallets
+  WHERE affiliate_id = v_req.affiliate_id;
+
+  v_spendable := GREATEST(0::numeric, ROUND(
+    COALESCE(v_wallet.total_approved_earnings, 0)
+    - COALESCE(v_wallet.reserved_balance, 0)
+    - COALESCE(v_wallet.clawback_deficit_balance, 0),
+    2
+  ));
+
+  IF v_status = 'paid' THEN
+    INSERT INTO public.wallet_ledger (
+      wallet_id, affiliate_id, entry_type, amount, balance_after,
+      reference_type, reference_id, description, created_by
+    ) VALUES (
+      v_wallet.id,
+      v_req.affiliate_id,
+      'withdrawal_paid',
+      v_req.amount,
+      v_spendable,
+      'withdrawal_request',
+      v_req.request_number,
+      'Withdrawal Paid: Ref ' || COALESCE(v_req.transaction_reference, 'N/A'),
+      v_admin_id
+    )
+    ON CONFLICT DO NOTHING
+    RETURNING * INTO v_ledger;
+
+    v_has_ledger := (v_ledger.id IS NOT NULL);
+
+    IF COALESCE(v_req.platform_fee_amount, 0) > 0 AND NOT EXISTS (
+      SELECT 1 FROM public.platform_fees
+      WHERE source_type = 'affiliate_withdrawal_fee'
+        AND reference_id = v_req.request_number
+    ) THEN
+      INSERT INTO public.platform_fees (
+        source_type, reference_id, user_id, gross_amount,
+        fee_percentage, fee_amount, net_amount, notes
+      ) VALUES (
+        'affiliate_withdrawal_fee',
+        v_req.request_number,
+        v_req.affiliate_id,
+        v_req.amount,
+        v_req.platform_fee_pct,
+        v_req.platform_fee_amount,
+        v_req.net_payable_amount,
+        v_req.platform_fee_pct || '% Withdrawal fee on Payout #' || v_req.request_number ||
+          ' (UTR: ' || COALESCE(v_req.transaction_reference, 'N/A') || ')'
+      );
+    END IF;
+  ELSIF v_status = 'rejected' THEN
+    INSERT INTO public.wallet_ledger (
+      wallet_id, affiliate_id, entry_type, amount, balance_after,
+      reference_type, reference_id, description, created_by
+    ) VALUES (
+      v_wallet.id,
+      v_req.affiliate_id,
+      'withdrawal_released',
+      v_req.amount,
+      v_spendable,
+      'withdrawal_request',
+      v_req.request_number,
+      'Withdrawal Rejected: Funds released. Reason: ' || COALESCE(v_req.rejection_reason, 'Declined by Admin'),
+      v_admin_id
+    )
+    ON CONFLICT DO NOTHING
+    RETURNING * INTO v_ledger;
+
+    v_has_ledger := (v_ledger.id IS NOT NULL);
+  END IF;
+
+  SELECT COALESCE(email, 'gnetam108@gmail.com') INTO v_admin_email
+  FROM auth.users WHERE id = v_admin_id;
+
+  INSERT INTO public.admin_audit_logs (admin_email, action, target_type, target_id, details)
+  VALUES (
+    v_admin_email,
+    'WITHDRAWAL_' || UPPER(v_status),
+    'withdrawal',
+    v_req.request_number,
+    'Updated withdrawal #' || v_req.request_number || ' from ' || v_old.status || ' to ' || v_status ||
+      CASE WHEN v_req.transaction_reference IS NOT NULL THEN ' (Ref: ' || v_req.transaction_reference || ')' ELSE '' END
+  );
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'request', to_jsonb(v_req),
+    'wallet', to_jsonb(v_wallet),
+    'ledger_entry', CASE WHEN v_has_ledger THEN to_jsonb(v_ledger) ELSE NULL END
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_process_withdrawal_request(UUID, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_process_withdrawal_request(UUID, TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated, service_role;
+
+-- Atomic RPC: Super Admin credits an affiliate wallet commission accurately with target affiliate balance_after
+CREATE OR REPLACE FUNCTION public.admin_credit_affiliate_commission(
+  p_affiliate_id UUID,
+  p_amount NUMERIC,
+  p_order_ref TEXT,
+  p_description TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_amt NUMERIC;
+  v_ref TEXT;
+  v_wallet public.affiliate_wallets%ROWTYPE;
+  v_ledger public.wallet_ledger%ROWTYPE;
+  v_admin_email TEXT;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: Super Admin privileges required.';
+  END IF;
+
+  v_amt := ROUND(COALESCE(p_amount, 0), 2);
+  v_ref := NULLIF(TRIM(COALESCE(p_order_ref, '')), '');
+  IF p_affiliate_id IS NULL OR v_amt <= 0 OR v_ref IS NULL THEN
+    RAISE EXCEPTION 'Valid affiliate_id, positive amount, and order reference are required.';
+  END IF;
+
+  PERFORM public.apply_wallet_referral_entry(
+    p_affiliate_id,
+    'direct_approved',
+    v_amt,
+    'commission_record',
+    v_ref,
+    COALESCE(NULLIF(TRIM(p_description), ''), 'Affiliate Commission approved for Order #' || v_ref)
+  );
+
+  SELECT * INTO v_wallet FROM public.affiliate_wallets WHERE affiliate_id = p_affiliate_id;
+  SELECT * INTO v_ledger
+  FROM public.wallet_ledger
+  WHERE affiliate_id = p_affiliate_id
+    AND reference_type = 'commission_record'
+    AND reference_id = v_ref
+    AND entry_type = 'commission_approved'
+  ORDER BY created_at DESC
+  LIMIT 1;
+
+  SELECT COALESCE(email, 'gnetam108@gmail.com') INTO v_admin_email
+  FROM auth.users WHERE id = auth.uid();
+
+  INSERT INTO public.admin_audit_logs (admin_email, action, target_type, target_id, details)
+  VALUES (
+    v_admin_email,
+    'COMMISSION_WALLET_CREDITED',
+    'affiliate',
+    p_affiliate_id::text,
+    'Credited ₹' || v_amt || ' for order reference ' || v_ref
+  );
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'wallet', to_jsonb(v_wallet),
+    'ledger_entry', CASE WHEN v_ledger.id IS NOT NULL THEN to_jsonb(v_ledger) ELSE NULL END
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_credit_affiliate_commission(UUID, NUMERIC, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_credit_affiliate_commission(UUID, NUMERIC, TEXT, TEXT) TO authenticated, service_role;
+
+-- Safe non-PII public seller summary helper for marketplace cards
+CREATE OR REPLACE FUNCTION public.get_public_seller_summaries(p_seller_ids UUID[])
+RETURNS TABLE (
+  id UUID,
+  full_name TEXT,
+  seller_verified BOOLEAN
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    p.id,
+    COALESCE(NULLIF(TRIM(p.full_name), ''), 'Verified Creator')::TEXT AS full_name,
+    COALESCE(p.seller_verified, false)::BOOLEAN AS seller_verified
+  FROM public.profiles p
+  WHERE p.id = ANY(p_seller_ids)
+    AND p.status = 'active';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_public_seller_summaries(UUID[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_public_seller_summaries(UUID[]) TO authenticated, service_role;
+
+-- Safe helper checking whether a product's seller is active and holds an active pass/admin status
+CREATE OR REPLACE FUNCTION public.is_active_seller_product(p_seller_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = p_seller_id
+      AND p.status = 'active'
+      AND (p.role = 'admin' OR p.subscription_status = 'active')
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_active_seller_product(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_active_seller_product(UUID) TO authenticated, service_role;
 
 -- Guard referral_commissions state transitions:
 --   * pending  -> approved | reversed   (NEVER pending -> paid directly)
@@ -5019,7 +5491,7 @@ CREATE POLICY "Marketplace authenticated approved products only"
   FOR SELECT
   USING (
     auth.uid() IS NOT NULL AND (
-      (status = 'published' AND approval_status = 'approved')
+      (status = 'published' AND approval_status = 'approved' AND public.is_active_seller_product(seller_id))
       OR auth.uid() = seller_id
       OR public.is_admin()
     )
@@ -5173,12 +5645,14 @@ BEGIN
         ON public.product_events
         FOR INSERT
         WITH CHECK (
-          event_type IN (''view'', ''shop_click'')
+          auth.uid() IS NOT NULL
+          AND event_type IN (''view'', ''shop_click'')
           AND EXISTS (
             SELECT 1 FROM public.products p
             WHERE p.id = product_events.product_id
               AND p.status = ''published''
               AND p.approval_status = ''approved''
+              AND public.is_active_seller_product(p.seller_id)
           )
         )';
 

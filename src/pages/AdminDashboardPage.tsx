@@ -214,8 +214,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     ).length;
 
     const datedProducts = allProducts.filter((p) => isInDateRange(p.createdAt));
-    const datedExternal = externalProducts.filter((p) => isInDateRange(p.createdAt));
-    const totalListed = datedProducts.length + datedExternal.length;
+    const totalListed = datedProducts.length;
     const pendingProducts = allProducts.filter((p) => p.approvalStatus === 'pending' || p.status === 'draft').length;
     const approvedProducts = allProducts.filter((p) => p.approvalStatus === 'approved' && p.status === 'published').length;
     const rejectedProducts = allProducts.filter((p) => p.approvalStatus === 'rejected').length;
@@ -281,7 +280,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   }, [
     users,
     allProducts,
-    externalProducts,
     allRecentClicks,
     allCommissionRecords,
     salesLedger,
@@ -2088,7 +2086,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       <tr>
                         <th className="py-3 px-4">Request #</th>
                         <th className="py-3 px-4">Gross</th>
-                        <th className="py-3 px-4">5% Fee</th>
+                        <th className="py-3 px-4">{settings.withdrawalFeePercentage ?? 5}% Fee</th>
                         <th className="py-3 px-4">Net Payable</th>
                         <th className="py-3 px-4">Method &amp; Details</th>
                         <th className="py-3 px-4">Status</th>

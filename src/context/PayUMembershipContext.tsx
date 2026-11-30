@@ -182,9 +182,7 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
       };
     }
 
-    const userPayments = payments.filter(
-      (p) => p.sellerId === user.id || p.sellerEmail?.toLowerCase() === user.email?.toLowerCase()
-    );
+    const userPayments = payments.filter((p) => p.sellerId === user.id);
     const latestPayment = userPayments[0] || null;
 
     const verifiedPayment = userPayments.find(

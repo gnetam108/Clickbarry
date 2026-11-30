@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { WithdrawalRequest } from '../types';
 import { useWallet } from '../context/WalletContext';
 import { useProducts } from '../context/ProductContext';
@@ -40,11 +40,35 @@ export const AdminProcessPayoutModal: React.FC<AdminProcessPayoutModalProps> = (
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (isOpen && request) {
+      const initialStatus =
+        request.status === 'processing' || request.status === 'paid' || request.status === 'rejected'
+          ? request.status
+          : 'approved';
+      setNewStatus(initialStatus);
+      setTransactionReference(request.transactionReference || '');
+      setAdminRemarks(request.adminRemarks || '');
+      setRejectionReason(request.rejectionReason || '');
+      setPaymentProofUrl(request.paymentProofUrl || '');
+      setError(null);
+      setIsSubmitting(false);
+    }
+  }, [isOpen, request]);
+
   if (!isOpen || !request) return null;
+
+  const isTerminal =
+    request.status === 'paid' || request.status === 'rejected' || request.status === 'cancelled';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (isTerminal) {
+      setError(`This request is already in terminal status (${request.status.toUpperCase()}) and cannot be modified.`);
+      return;
+    }
 
     if (newStatus === 'paid' && !transactionReference.trim()) {
       setError('Transaction Reference (UPI Reference ID or Bank UTR number) is required before marking request as Paid.');

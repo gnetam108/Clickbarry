@@ -255,6 +255,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // Block suspended accounts immediately
         if (resolvedStatus === 'suspended' && resolvedRole !== 'admin') {
+          setOauthError('Your account has been suspended by an administrator. Please contact ClickBarry support.');
           await supabase.auth.signOut();
           setUser(null);
           setSession(null);

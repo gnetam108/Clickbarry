@@ -44,6 +44,26 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+async function safeLogFraud(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  entry: {
+    user_id: string | null;
+    event_type: string;
+    severity: "low" | "medium" | "high" | "critical";
+    details: string;
+    metadata: Record<string, unknown>;
+  }
+) {
+  try {
+    const { error } = await supabaseAdmin.from("referral_fraud_logs").insert(entry);
+    if (error) {
+      console.warn("referral_fraud_logs insert warning:", error.message);
+    }
+  } catch (err) {
+    console.warn("referral_fraud_logs insert exception:", err);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
     return jsonResponse(405, { success: false, error: "Method not allowed" });
@@ -173,7 +193,7 @@ Deno.serve(async (req: Request) => {
       ((orderNotesSellerId && existingOrderRow.seller_id !== orderNotesSellerId) ||
         (paymentNotesSellerId && existingOrderRow.seller_id !== paymentNotesSellerId))
     ) {
-      await supabaseAdmin.from("referral_fraud_logs").insert({
+      await safeLogFraud(supabaseAdmin, {
         user_id: existingOrderRow.seller_id,
         event_type: "payment_ownership_mismatch",
         severity: "critical",
@@ -336,8 +356,9 @@ Deno.serve(async (req: Request) => {
       existingOrderRow
     ) {
       const liveStatus = String(livePayment.status || "").toLowerCase();
+      const refundStatus = String(livePayment.refund_status || "").toLowerCase();
       const refundedAmt = Number(livePayment.amount_refunded || 0);
-      if (liveStatus === "refunded" || refundedAmt >= MEMBERSHIP_AMOUNT_PAISE) {
+      if (liveStatus === "refunded" || refundStatus === "full" || refundedAmt >= MEMBERSHIP_AMOUNT_PAISE) {
         const refundId = String(refundEntity?.id || payload?.payload?.refund?.entity?.id || "").trim() || null;
 
         if (existingOrderRow.status !== "refunded") {

@@ -164,12 +164,11 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (sellerIds.length > 0) {
       try {
-        const { data: profs } = await supabase
-          .from('profiles')
-          .select('id, full_name, seller_verified')
-          .in('id', sellerIds);
-        if (profs) {
-          profs.forEach((p: any) => {
+        const { data: rpcSummaries, error: rpcErr } = await supabase.rpc('get_public_seller_summaries', {
+          p_seller_ids: sellerIds
+        });
+        if (!rpcErr && Array.isArray(rpcSummaries) && rpcSummaries.length > 0) {
+          rpcSummaries.forEach((p: any) => {
             if (p.id) {
               profileMap[p.id] = {
                 fullName: p.full_name || 'Creator',
@@ -177,6 +176,21 @@ export const ProductProvider: React.FC<{ children: React.ReactNode }> = ({ child
               };
             }
           });
+        } else {
+          const { data: profs } = await supabase
+            .from('profiles')
+            .select('id, full_name, seller_verified')
+            .in('id', sellerIds);
+          if (profs) {
+            profs.forEach((p: any) => {
+              if (p.id) {
+                profileMap[p.id] = {
+                  fullName: p.full_name || 'Creator',
+                  verified: Boolean(p.seller_verified)
+                };
+              }
+            });
+          }
         }
       } catch {}
     }
