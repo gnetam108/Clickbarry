@@ -436,8 +436,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.reconcile_affiliate_wallets() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reconcile_affiliate_wallets() TO authenticated, service_role;
+-- Global reconciliation mutates every affiliate wallet; keep it service-role only.
+REVOKE ALL ON FUNCTION public.reconcile_affiliate_wallets() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reconcile_affiliate_wallets() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.submit_withdrawal_request(
   p_amount NUMERIC,
