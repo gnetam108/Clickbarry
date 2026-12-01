@@ -24,13 +24,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
 
 function isAllowedOrigin(origin: string, allowlist: string[]): boolean {
   if (!origin) return false;
-  if (allowlist.includes(origin)) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.protocol === "https:" && parsed.hostname.endsWith(".run.app");
-  } catch {
-    return false;
-  }
+  return allowlist.includes(origin);
 }
 
 function getCorsHeaders(req: Request): Record<string, string> {
@@ -283,7 +277,7 @@ Deno.serve(async (req: Request) => {
     const rzpPayment = await payRes.json();
     const rzpOrder = await rzpOrderRes.json();
 
-    if (!payRes.ok || !rzpPayment?.id || !rzpOrderRes.ok || !rzpOrder?.id) {
+    if (!payRes.ok || !rzpPayment?.id || rzpPayment.id !== razorpayPaymentId || !rzpOrderRes.ok || !rzpOrder?.id || rzpOrder.id !== razorpayOrderId) {
       return jsonResponse(req, 502, {
         success: false,
         error: "Unable to verify payment status with Razorpay API.",
@@ -329,10 +323,16 @@ Deno.serve(async (req: Request) => {
 
     const orderAmount = Number(rzpOrder.amount);
     const orderCurrency = String(rzpOrder.currency || "").trim().toUpperCase();
+    const orderStatus = String(rzpOrder.status || "").trim().toLowerCase();
+    const amountPaid = Number(rzpOrder.amount_paid || 0);
 
     if (
       orderAmount !== MEMBERSHIP_AMOUNT_PAISE ||
       orderCurrency !== MEMBERSHIP_CURRENCY ||
+      orderStatus !== "paid" ||
+      amountPaid !== MEMBERSHIP_AMOUNT_PAISE ||
+      Number(orderRow.amount_paise) !== MEMBERSHIP_AMOUNT_PAISE ||
+      String(orderRow.currency || "").toUpperCase() !== MEMBERSHIP_CURRENCY ||
       paymentAmount !== MEMBERSHIP_AMOUNT_PAISE ||
       paymentCurrency !== MEMBERSHIP_CURRENCY
     ) {
