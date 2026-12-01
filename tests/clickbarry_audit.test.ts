@@ -270,7 +270,10 @@ test('Razorpay edge functions enforce trusted origins and authoritative payment 
 
 test('Wallet reconciliation is not run automatically or granted to authenticated users', () => {
   const mainSql = fs.readFileSync(path.join(ROOT, 'clickbarry_referral_system_migration.sql'), 'utf8');
-  assert.match(mainSql, /REVOKE ALL ON FUNCTION public\.reconcile_affiliate_wallets\(\) FROM PUBLIC, anon, authenticated/);
-  assert.match(mainSql, /GRANT EXECUTE ON FUNCTION public\.reconcile_affiliate_wallets\(\) TO service_role/);
-  assert.doesNotMatch(mainSql, /SELECT public\.reconcile_affiliate_wallets\(\)\s*;/);
+  const repairSql = fs.readFileSync(path.join(ROOT, 'clickbarry_repair_migration_v2.sql'), 'utf8');
+  for (const sql of [mainSql, repairSql]) {
+    assert.match(sql, /REVOKE ALL ON FUNCTION public\.reconcile_affiliate_wallets\(\) FROM PUBLIC, anon, authenticated/);
+    assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.reconcile_affiliate_wallets\(\) TO service_role/);
+    assert.doesNotMatch(sql, /SELECT public\.reconcile_affiliate_wallets\(\)\s*(AS\s+\w+)?\s*;/);
+  }
 });
