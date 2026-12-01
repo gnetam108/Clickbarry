@@ -255,22 +255,22 @@ test('Razorpay edge functions enforce trusted origins and authoritative payment 
   const verifyPayment = fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-verify-payment/index.ts'), 'utf8');
   const webhook = fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-webhook/index.ts'), 'utf8');
 
-  assert.doesNotMatch(createOrder, /hostname\\.endsWith\\("\\.run\\.app"\\)/);
-  assert.doesNotMatch(verifyPayment, /hostname\\.endsWith\\("\\.run\\.app"\\)/);
-  assert.match(verifyPayment, /rzpPayment\\.id !== razorpayPaymentId/);
-  assert.match(verifyPayment, /rzpOrder\\.id !== razorpayOrderId/);
+  assert.doesNotMatch(createOrder, /hostname\.endsWith\("\.run\.app"\)/);
+  assert.doesNotMatch(verifyPayment, /hostname\.endsWith\("\.run\.app"\)/);
+  assert.match(verifyPayment, /rzpPayment\.id !== razorpayPaymentId/);
+  assert.match(verifyPayment, /rzpOrder\.id !== razorpayOrderId/);
   assert.match(verifyPayment, /orderStatus !== "paid"/);
   assert.match(verifyPayment, /amountPaid !== MEMBERSHIP_AMOUNT_PAISE/);
-  assert.match(webhook, /livePayment\\.id !== paymentId/);
-  assert.match(webhook, /liveOrder\\.id !== razorpayOrderId/);
+  assert.match(webhook, /livePayment\.id !== paymentId/);
+  assert.match(webhook, /liveOrder\.id !== razorpayOrderId/);
   assert.match(webhook, /No trusted membership order record/);
-  assert.doesNotMatch(webhook, /eventName === "refund\\.created"/);
+  assert.doesNotMatch(webhook, /eventName === "refund\.created"/);
   assert.match(webhook, /liveStatus === "refunded"/);
 });
 
 test('Wallet reconciliation is not run automatically or granted to authenticated users', () => {
   const mainSql = fs.readFileSync(path.join(ROOT, 'clickbarry_referral_system_migration.sql'), 'utf8');
-  assert.match(mainSql, /REVOKE ALL ON FUNCTION public\\.reconcile_affiliate_wallets\\(\\) FROM PUBLIC, anon, authenticated/);
-  assert.match(mainSql, /GRANT EXECUTE ON FUNCTION public\\.reconcile_affiliate_wallets\\(\\) TO service_role/);
-  assert.doesNotMatch(mainSql, /SELECT public\\.reconcile_affiliate_wallets\\(\\)\\s*;/);
+  assert.match(mainSql, /REVOKE ALL ON FUNCTION public\.reconcile_affiliate_wallets\(\) FROM PUBLIC, anon, authenticated/);
+  assert.match(mainSql, /GRANT EXECUTE ON FUNCTION public\.reconcile_affiliate_wallets\(\) TO service_role/);
+  assert.doesNotMatch(mainSql, /SELECT public\.reconcile_affiliate_wallets\(\)\s*;/);
 });
