@@ -889,4 +889,5 @@ END $$;
 -- ------------------------------------------------------------------------------
 -- STEP 5: Run Idempotent Wallet Reconciliation
 -- ------------------------------------------------------------------------------
-SELECT public.reconcile_affiliate_wallets() AS reconciled_wallet_count;
+-- Wallet reconciliation is intentionally not run by this migration.
+-- Review pre-migration wallet reports, then request explicit approval before a service-role run.
