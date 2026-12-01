@@ -2195,10 +2195,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.reconcile_affiliate_wallets() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.reconcile_affiliate_wallets() TO authenticated, service_role;
-
-SELECT public.reconcile_affiliate_wallets();
+-- Keep the global wallet reconciliation routine server-only. Do not grant it to
+-- authenticated users: it updates every affiliate wallet, not just the caller.\nREVOKE ALL ON FUNCTION public.reconcile_affiliate_wallets() FROM PUBLIC, anon, authenticated;\nGRANT EXECUTE ON FUNCTION public.reconcile_affiliate_wallets() TO service_role;\n\n-- Intentionally do NOT execute reconciliation during schema migration.\n-- Run SELECT public.reconcile_affiliate_wallets() only after reviewing the\n-- read-only pre-migration wallet discrepancy report and obtaining explicit approval.
 
 -- Atomic RPC: Authenticated affiliate submits withdrawal request + matching wallet_ledger reservation
 CREATE OR REPLACE FUNCTION public.submit_withdrawal_request(
