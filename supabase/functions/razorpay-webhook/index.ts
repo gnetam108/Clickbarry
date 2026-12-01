@@ -261,9 +261,10 @@ Deno.serve(async (req: Request) => {
       );
 
       if (rpcErr || !rpcResult?.success) {
-        return jsonResponse(400, {
+        console.error("razorpay-webhook membership RPC failure:", rpcErr || rpcResult?.error);
+        return jsonResponse(500, {
           success: false,
-          error: rpcErr?.message || rpcResult?.error || "Webhook verification RPC failed.",
+          error: "Webhook processing failed. Razorpay may retry this event.",
         });
       }
 
@@ -413,7 +414,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse(200, { success: true, event: eventName, status: "acknowledged" });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unexpected webhook error";
-    return jsonResponse(500, { success: false, error: message });
+    console.error("razorpay-webhook internal error:", err);
+    return jsonResponse(500, { success: false, error: "Unexpected webhook error. Please retry." });
   }
 });
