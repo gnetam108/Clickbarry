@@ -21,13 +21,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
 
 function isAllowedOrigin(origin: string, allowlist: string[]): boolean {
   if (!origin) return false;
-  if (allowlist.includes(origin)) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.protocol === "https:" && parsed.hostname.endsWith(".run.app");
-  } catch {
-    return false;
-  }
+  return allowlist.includes(origin);
 }
 
 function getCorsHeaders(req: Request): Record<string, string> {
@@ -241,7 +235,7 @@ Deno.serve(async (req: Request) => {
     if (!rzpRes.ok || !rzpOrder?.id) {
       return jsonResponse(req, 502, {
         success: false,
-        error: rzpOrder?.error?.description || "Failed to create Razorpay order.",
+        error: "Failed to create Razorpay order. Please retry or contact support.",
       });
     }
 
@@ -311,7 +305,7 @@ Deno.serve(async (req: Request) => {
       seller_id: sellerId,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unexpected server error";
-    return jsonResponse(req, 500, { success: false, error: message });
+    console.error("razorpay-create-order internal error:", err);
+    return jsonResponse(req, 500, { success: false, error: "Unexpected server error. Please retry." });
   }
 });
