@@ -24,13 +24,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
 
 function isAllowedOrigin(origin: string, allowlist: string[]): boolean {
   if (!origin) return false;
-  if (allowlist.includes(origin)) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.protocol === "https:" && parsed.hostname.endsWith(".run.app");
-  } catch {
-    return false;
-  }
+  return allowlist.includes(origin);
 }
 
 function getCorsHeaders(req: Request): Record<string, string> {
@@ -283,7 +277,7 @@ Deno.serve(async (req: Request) => {
     const rzpPayment = await payRes.json();
     const rzpOrder = await rzpOrderRes.json();
 
-    if (!payRes.ok || !rzpPayment?.id || !rzpOrderRes.ok || !rzpOrder?.id) {
+    if (!payRes.ok || !rzpPayment?.id || rzpPayment.id !== razorpayPaymentId || !rzpOrderRes.ok || !rzpOrder?.id || rzpOrder.id !== razorpayOrderId) {
       return jsonResponse(req, 502, {
         success: false,
         error: "Unable to verify payment status with Razorpay API.",
@@ -329,10 +323,16 @@ Deno.serve(async (req: Request) => {
 
     const orderAmount = Number(rzpOrder.amount);
     const orderCurrency = String(rzpOrder.currency || "").trim().toUpperCase();
+    const orderStatus = String(rzpOrder.status || "").trim().toLowerCase();
+    const amountPaid = Number(rzpOrder.amount_paid || 0);
 
     if (
       orderAmount !== MEMBERSHIP_AMOUNT_PAISE ||
       orderCurrency !== MEMBERSHIP_CURRENCY ||
+      orderStatus !== "paid" ||
+      amountPaid !== MEMBERSHIP_AMOUNT_PAISE ||
+      Number(orderRow.amount_paise) !== MEMBERSHIP_AMOUNT_PAISE ||
+      String(orderRow.currency || "").toUpperCase() !== MEMBERSHIP_CURRENCY ||
       paymentAmount !== MEMBERSHIP_AMOUNT_PAISE ||
       paymentCurrency !== MEMBERSHIP_CURRENCY
     ) {
@@ -397,9 +397,10 @@ Deno.serve(async (req: Request) => {
     );
 
     if (rpcErr || !rpcResult?.success) {
+      console.error("razorpay-verify-payment RPC failure:", rpcErr || rpcResult?.error);
       return jsonResponse(req, 400, {
         success: false,
-        error: rpcErr?.message || rpcResult?.error || "Database payment verification failed.",
+        error: "Payment verification could not be completed. Please contact support if money was deducted.",
       });
     }
 
@@ -411,7 +412,7 @@ Deno.serve(async (req: Request) => {
       referral_reward: rpcResult.referral_reward || null,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unexpected verification error";
-    return jsonResponse(req, 500, { success: false, error: message });
+    console.error("razorpay-verify-payment internal error:", err);
+    return jsonResponse(req, 500, { success: false, error: "Unexpected verification error. Please retry." });
   }
 });

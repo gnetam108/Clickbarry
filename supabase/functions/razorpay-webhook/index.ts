@@ -155,7 +155,7 @@ Deno.serve(async (req: Request) => {
     );
 
     const livePayment = await rzpPayRes.json();
-    if (!rzpPayRes.ok || !livePayment?.id) {
+    if (!rzpPayRes.ok || !livePayment?.id || livePayment.id !== paymentId) {
       return jsonResponse(502, { success: false, error: "Failed to verify payment with Razorpay API." });
     }
 
@@ -173,7 +173,7 @@ Deno.serve(async (req: Request) => {
       }
     );
     const liveOrder = rzpOrderRes.ok ? await rzpOrderRes.json() : null;
-    if (!rzpOrderRes.ok || !liveOrder?.id) {
+    if (!rzpOrderRes.ok || !liveOrder?.id || liveOrder.id !== razorpayOrderId || livePayment.order_id !== razorpayOrderId) {
       return jsonResponse(502, { success: false, error: "Failed to verify order with Razorpay API." });
     }
 
@@ -207,10 +207,12 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(400, { success: false, error: "Seller ownership mismatch." });
     }
 
-    const sellerId = existingOrderRow?.seller_id || notesSellerId;
-    if (!sellerId) {
-      return jsonResponse(200, { success: true, ignored: true, reason: "Unrelated Razorpay order" });
+    // Never activate or reverse membership from Razorpay notes alone. The order
+    // must match an intent created and stored by our authenticated server.
+    if (!existingOrderRow?.seller_id) {
+      return jsonResponse(200, { success: true, ignored: true, reason: "No trusted membership order record" });
     }
+    const sellerId = existingOrderRow.seller_id;
 
     // 4. Handle captured payment events
     if (eventName === "payment.captured" || eventName === "order.paid") {
@@ -259,9 +261,10 @@ Deno.serve(async (req: Request) => {
       );
 
       if (rpcErr || !rpcResult?.success) {
-        return jsonResponse(400, {
+        console.error("razorpay-webhook membership RPC failure:", rpcErr || rpcResult?.error);
+        return jsonResponse(500, {
           success: false,
-          error: rpcErr?.message || rpcResult?.error || "Webhook verification RPC failed.",
+          error: "Webhook processing failed. Razorpay may retry this event.",
         });
       }
 
@@ -350,15 +353,16 @@ Deno.serve(async (req: Request) => {
 
     // 7. Handle refunds (revokes membership & reverses ₹100 Seller referral bonus via DB trigger)
     if (
-      (eventName === "refund.processed" ||
-        eventName === "refund.created" ||
-        eventName === "payment.refunded") &&
+      (eventName === "refund.processed" || eventName === "payment.refunded") &&
       existingOrderRow
     ) {
       const liveStatus = String(livePayment.status || "").toLowerCase();
       const refundStatus = String(livePayment.refund_status || "").toLowerCase();
       const refundedAmt = Number(livePayment.amount_refunded || 0);
-      if (liveStatus === "refunded" || refundStatus === "full" || refundedAmt >= MEMBERSHIP_AMOUNT_PAISE) {
+      // refund.created means a refund was requested, not that money was returned.
+      // Revoke membership only after Razorpay confirms the full payment is refunded.
+      if (liveStatus === "refunded" && refundedAmt >= MEMBERSHIP_AMOUNT_PAISE &&
+          (refundStatus === "full" || refundedAmt === MEMBERSHIP_AMOUNT_PAISE)) {
         const refundId = String(refundEntity?.id || payload?.payload?.refund?.entity?.id || "").trim() || null;
 
         if (existingOrderRow.status !== "refunded") {
@@ -410,7 +414,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse(200, { success: true, event: eventName, status: "acknowledged" });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unexpected webhook error";
-    return jsonResponse(500, { success: false, error: message });
+    console.error("razorpay-webhook internal error:", err);
+    return jsonResponse(500, { success: false, error: "Unexpected webhook error. Please retry." });
   }
 });
