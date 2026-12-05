@@ -204,7 +204,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, email, full_name, role, status, seller_verified, subscription_status, subscription_price, referral_code, referred_by, membership_activated_at, created_at')
+        .select('*')
         .eq('id', currentUser.id)
         .maybeSingle();
 
@@ -295,7 +295,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const generatedRefCode = `CB${currentUser.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 
         try {
-          await supabase.from('profiles').upsert(
+          const { error: upsertErr } = await supabase.from('profiles').upsert(
             {
               id: currentUser.id,
               email,
@@ -305,6 +305,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             { onConflict: 'id' }
           );
+          if (upsertErr) {
+            await supabase.from('profiles').upsert(
+              {
+                id: currentUser.id,
+                email,
+                full_name: googleDisplayName
+              },
+              { onConflict: 'id' }
+            );
+          }
         } catch {}
 
         const built: UserProfile = {
@@ -486,7 +496,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (registeredUser && hasActiveSession) {
         try {
-          await supabase.from('profiles').upsert(
+          const { error: signUpUpsertErr } = await supabase.from('profiles').upsert(
             {
               id: registeredUser.id,
               email: cleanEmail,
@@ -495,6 +505,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             { onConflict: 'id' }
           );
+          if (signUpUpsertErr) {
+            await supabase.from('profiles').upsert(
+              {
+                id: registeredUser.id,
+                email: cleanEmail,
+                full_name: cleanName
+              },
+              { onConflict: 'id' }
+            );
+          }
         } catch {}
         await fetchProfile(registeredUser);
       }

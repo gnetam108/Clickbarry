@@ -82,7 +82,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     membershipStatusLabel,
     isPaymentGatewayEnabled,
     membershipPayment,
-    openCheckout
+    openCheckout,
+    reconcilePendingOrder
   } = usePayUMembership();
   const {
     myReferralCode,
@@ -342,14 +343,34 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             </div>
           </div>
 
+          {membershipPayment?.status === 'failed' && membershipPayment.failureReason && (
+            <div className="p-3.5 rounded-2xl bg-red-950/60 border border-red-500/50 text-xs text-red-200 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold text-red-300 block">Last Payment Attempt Failed</span>
+                <span className="text-red-200/90">{membershipPayment.failureReason}</span>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-3">
             <button
               onClick={openCheckout}
               className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-pink-600 hover:from-pink-600 hover:to-rose-700 text-white font-extrabold text-sm shadow-lg shadow-pink-600/30 flex items-center justify-center gap-2 cursor-pointer"
             >
               <CreditCard className="w-4 h-4" />
-              <span>Complete ₹999 Lifetime Pass</span>
+              <span>{membershipStatus === 'failed' ? 'Retry ₹999 Razorpay Payment' : 'Complete ₹999 Lifetime Pass'}</span>
             </button>
+
+            {membershipPayment?.razorpayOrderId && (
+              <button
+                onClick={() => reconcilePendingOrder(membershipPayment.razorpayOrderId)}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#1b1046] hover:bg-[#24165c] text-slate-200 border border-purple-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Already Paid? Refresh Verification Status</span>
+              </button>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -1067,6 +1088,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     {membershipPayment.signatureVerified ? ' (Server Verified)' : ''}
                   </span>
                 </div>
+                {membershipPayment.failureReason && membershipPayment.status === 'failed' && (
+                  <div className="flex justify-between gap-4 pt-1 border-t border-purple-900/50">
+                    <span className="text-slate-400 shrink-0">Failure Reason:</span>
+                    <span className="text-red-300 text-right">{membershipPayment.failureReason}</span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1080,12 +1107,23 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                       : 'Razorpay Checkout is temporarily disabled pending server verification setup. Product submission remains locked until verification completes.'}
                   </span>
                 </div>
-                <button
-                  onClick={openCheckout}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 text-white text-xs font-bold cursor-pointer"
-                >
-                  Complete ₹999 Lifetime Pass
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    onClick={openCheckout}
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {membershipStatus === 'failed' ? 'Retry ₹999 Payment' : 'Complete ₹999 Lifetime Pass'}
+                  </button>
+                  {membershipPayment?.razorpayOrderId && (
+                    <button
+                      onClick={() => reconcilePendingOrder(membershipPayment.razorpayOrderId)}
+                      className="px-4 py-2.5 rounded-xl bg-[#1b1046] hover:bg-[#24165c] border border-purple-800 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Refresh Payment Status</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

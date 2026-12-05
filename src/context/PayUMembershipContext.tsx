@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { MembershipStatus, SellerMembershipPayment } from '../types';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
@@ -13,6 +13,7 @@ export interface RazorpayOrderData {
   currency: string;
   sellerId: string;
   reusedOrder?: boolean;
+  isTestMode?: boolean;
 }
 
 export interface RazorpayVerifyPayload {
@@ -35,6 +36,7 @@ interface PayUMembershipContextType {
   membershipStatus: MembershipStatus;
   membershipStatusLabel: 'Payment Pending' | 'Active' | 'Failed' | 'Refunded';
   isPaymentGatewayEnabled: boolean;
+  isTestMode: boolean;
   membershipPayment: SellerMembershipPayment | null;
   isLoading: boolean;
 
@@ -46,6 +48,7 @@ interface PayUMembershipContextType {
     success: boolean;
     checkoutData?: RazorpayOrderData;
     alreadyPaid?: boolean;
+    orderId?: string;
     error?: string;
   }>;
   verifyAndActivatePayment: (payload: RazorpayVerifyPayload) => Promise<{
@@ -54,6 +57,17 @@ interface PayUMembershipContextType {
     payment?: SellerMembershipPayment;
     error?: string;
   }>;
+  reconcilePendingOrder: (razorpayOrderId?: string) => Promise<{
+    success: boolean;
+    message: string;
+    paymentStatus?: string;
+    error?: string;
+  }>;
+  recordFailedAttempt: (payload: {
+    razorpay_order_id: string;
+    razorpay_payment_id?: string;
+    error_description?: string;
+  }) => Promise<void>;
 
   allMembershipPayments: SellerMembershipPayment[];
   refreshPayments: () => Promise<void>;
@@ -77,6 +91,9 @@ async function extractEdgeError(error: any, fallback: string): Promise<{ message
   return { message: error?.message || fallback };
 }
 
+const SAFE_MEMBERSHIP_PAYMENT_COLUMNS =
+  'id, seller_id, seller_email, seller_name, payment_gateway, razorpay_order_id, razorpay_payment_id, signature_verified, verification_source, amount, amount_paise, currency, status, gateway_method, bank_rrn, verified_at, failure_reason, refund_id, membership_activated_at, refunded_at, created_at, updated_at';
+
 export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, profile, role, refreshProfile } = useAuth();
   const { showToast } = useProducts();
@@ -84,7 +101,9 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
 
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isTestMode, setIsTestMode] = useState(false);
   const [payments, setPayments] = useState<SellerMembershipPayment[]>([]);
+  const orderInFlightRef = useRef(false);
 
   // Fetch only real payment records from Supabase (zero seed/fake records)
   const loadPayments = useCallback(async () => {
@@ -98,10 +117,13 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
     try {
       const query =
         role === 'admin'
-          ? supabase.from('seller_membership_payments').select('*').order('created_at', { ascending: false })
+          ? supabase
+              .from('seller_membership_payments')
+              .select(SAFE_MEMBERSHIP_PAYMENT_COLUMNS)
+              .order('created_at', { ascending: false })
           : supabase
               .from('seller_membership_payments')
-              .select('*')
+              .select(SAFE_MEMBERSHIP_PAYMENT_COLUMNS)
               .eq('seller_id', user.id)
               .order('created_at', { ascending: false });
 
@@ -254,6 +276,7 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
     success: boolean;
     checkoutData?: RazorpayOrderData;
     alreadyPaid?: boolean;
+    orderId?: string;
     error?: string;
   }> => {
     if (!supabase || !user) {
@@ -268,6 +291,22 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
       return { success: false, error: msg };
     }
 
+    if (currentMembership.isLifetimeSeller) {
+      return {
+        success: false,
+        alreadyPaid: true,
+        error: 'Seller ₹999 Lifetime Membership is already active.'
+      };
+    }
+
+    if (orderInFlightRef.current) {
+      return {
+        success: false,
+        error: 'A payment order request is already in progress. Please wait a moment.'
+      };
+    }
+
+    orderInFlightRef.current = true;
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData?.session?.access_token;
@@ -287,8 +326,12 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
       if (error) {
         const { message, payload } = await extractEdgeError(error, 'Could not create Razorpay order.');
         if (payload?.already_paid) {
-          await syncMembershipState();
-          return { success: false, alreadyPaid: true, error: message };
+          return {
+            success: false,
+            alreadyPaid: true,
+            orderId: payload?.order_id ? String(payload.order_id) : undefined,
+            error: message
+          };
         }
         showToast(message, 'error');
         return { success: false, error: message };
@@ -299,6 +342,12 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
         showToast(msg, 'error');
         return { success: false, error: msg };
       }
+
+      const detectedTestMode =
+        typeof data.is_test_mode === 'boolean'
+          ? data.is_test_mode
+          : String(data.key_id).startsWith('rzp_test_');
+      setIsTestMode(detectedTestMode);
 
       loadPayments().catch(() => {});
 
@@ -311,13 +360,16 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
           amountPaise: Number(data.amount_paise),
           currency: String(data.currency || 'INR'),
           sellerId: String(data.seller_id || user.id),
-          reusedOrder: Boolean(data.reused_order)
+          reusedOrder: Boolean(data.reused_order),
+          isTestMode: detectedTestMode
         }
       };
     } catch (err: any) {
       const msg = err?.message || 'Unable to reach Razorpay order server.';
       showToast(msg, 'error');
       return { success: false, error: msg };
+    } finally {
+      orderInFlightRef.current = false;
     }
   };
 
@@ -394,6 +446,106 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
     }
   };
 
+  // Step 3: Server-side reconciliation for interrupted checkouts / webhook delays
+  const reconcilePendingOrder = useCallback(
+    async (
+      razorpayOrderId?: string
+    ): Promise<{
+      success: boolean;
+      message: string;
+      paymentStatus?: string;
+      error?: string;
+    }> => {
+      if (!supabase || !user) {
+        return { success: false, message: 'Sign in required.', error: 'Sign in required.' };
+      }
+
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (!accessToken) {
+          const msg = 'Your session expired. Please sign in again.';
+          showToast(msg, 'error');
+          return { success: false, message: msg, error: msg };
+        }
+
+        const { data, error } = await supabase.functions.invoke('razorpay-verify-payment', {
+          body: {
+            action: 'reconcile_order',
+            ...(razorpayOrderId ? { razorpay_order_id: razorpayOrderId } : {})
+          },
+          headers: {
+            Authorization: `Bearer ${accessToken}`
+          }
+        });
+
+        await syncMembershipState();
+
+        if (error) {
+          const { message, payload } = await extractEdgeError(
+            error,
+            'Could not verify payment status with Razorpay yet.'
+          );
+          showToast(message, payload?.payment_status === 'failed' ? 'error' : 'info');
+          return {
+            success: false,
+            message,
+            paymentStatus: payload?.payment_status,
+            error: message
+          };
+        }
+
+        if (!data?.success) {
+          const msg = data?.error || 'No captured ₹999 payment found yet.';
+          showToast(msg, 'info');
+          return { success: false, message: msg, paymentStatus: data?.payment_status, error: msg };
+        }
+
+        const okMsg = '₹999 payment verified! Your Seller Lifetime Membership is now ACTIVE.';
+        showToast(okMsg, 'success');
+        return { success: true, message: okMsg, paymentStatus: 'captured' };
+      } catch (err: any) {
+        const msg = err?.message || 'Unable to reconcile payment status.';
+        showToast(msg, 'error');
+        return { success: false, message: msg, error: msg };
+      }
+    },
+    [user, showToast, syncMembershipState]
+  );
+
+  // Step 4: Record server-verified failure status when Razorpay Checkout reports payment.failed
+  const recordFailedAttempt = useCallback(
+    async (payload: {
+      razorpay_order_id: string;
+      razorpay_payment_id?: string;
+      error_description?: string;
+    }) => {
+      if (!supabase || !user || !payload?.razorpay_order_id) return;
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (!accessToken) return;
+
+        await supabase.functions.invoke('razorpay-verify-payment', {
+          body: {
+            action: 'record_failure',
+            razorpay_order_id: payload.razorpay_order_id,
+            razorpay_payment_id: payload.razorpay_payment_id,
+            error_description: payload.error_description
+          },
+          headers: {
+            Authorization: `Bearer ${accessToken}`
+          }
+        });
+      } catch {
+        // Non-blocking audit record
+      } finally {
+        await syncMembershipState();
+      }
+    },
+    [user, syncMembershipState]
+  );
+
   return (
     <PayUMembershipContext.Provider
       value={{
@@ -401,6 +553,7 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
         membershipStatus: currentMembership.membershipStatus,
         membershipStatusLabel: currentMembership.membershipStatusLabel,
         isPaymentGatewayEnabled: PAYMENT_GATEWAY_ENABLED,
+        isTestMode,
         membershipPayment: currentMembership.payment,
         isLoading,
         isCheckoutOpen,
@@ -417,6 +570,8 @@ export const PayUMembershipProvider: React.FC<{ children: React.ReactNode }> = (
         closeCheckout: () => setIsCheckoutOpen(false),
         initiatePayment,
         verifyAndActivatePayment,
+        reconcilePendingOrder,
+        recordFailedAttempt,
         allMembershipPayments: payments,
         refreshPayments: loadPayments,
         syncMembershipState

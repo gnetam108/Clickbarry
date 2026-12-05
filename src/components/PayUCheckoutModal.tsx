@@ -64,12 +64,14 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
     isCheckoutOpen,
     closeCheckout,
     isLifetimeSeller,
+    isTestMode,
     membershipStatus,
     membershipStatusLabel,
     membershipPayment,
     initiatePayment,
     verifyAndActivatePayment,
-    syncMembershipState
+    reconcilePendingOrder,
+    recordFailedAttempt
   } = usePayUMembership();
   const { user, profile } = useAuth();
 
@@ -77,12 +79,14 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
   const [email, setEmail] = useState('');
   const [step, setStep] = useState<CheckoutStep>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (isCheckoutOpen) {
       setName(profile?.full_name || user?.user_metadata?.full_name || '');
       setEmail(user?.email || '');
       setErrorMessage(null);
+      setSuccessMessage(null);
       setStep('idle');
       loadRazorpayCheckoutScript().catch(() => {});
     }
@@ -95,6 +99,7 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
   const handlePayWithRazorpay = async () => {
     if (isLifetimeSeller || isBusy) return;
     setErrorMessage(null);
+    setSuccessMessage(null);
     setStep('creating_order');
 
     const [scriptLoaded, orderRes] = await Promise.all([
@@ -104,8 +109,13 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
 
     if (orderRes.alreadyPaid) {
       setStep('syncing');
-      await syncMembershipState();
+      const recRes = await reconcilePendingOrder(orderRes.orderId);
       setStep('idle');
+      if (recRes.success) {
+        setSuccessMessage(recRes.message);
+      } else if (recRes.error) {
+        setErrorMessage(recRes.error);
+      }
       return;
     }
 
@@ -147,6 +157,9 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
         modal: {
           ondismiss: () => {
             setStep('idle');
+            setErrorMessage(
+              'Checkout window was closed before completing payment. Your Seller Membership remains inactive until ₹999 is verified.'
+            );
           }
         },
         handler: async (response: {
@@ -176,8 +189,9 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
           setStep('idle');
 
           if (verifyRes.success) {
-            closeCheckout();
-            onSuccessRedirect?.();
+            setSuccessMessage(
+              verifyRes.message || '₹999 payment verified! Your Seller Lifetime Membership is now ACTIVE.'
+            );
           } else {
             setErrorMessage(verifyRes.error || verifyRes.message || 'Server payment verification failed.');
           }
@@ -188,10 +202,16 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
         const desc =
           resp?.error?.description ||
           resp?.error?.reason ||
-          'Payment failed or was cancelled. Your Seller Membership was not activated.';
+          'Payment failed or was declined. Your Seller Membership was not activated.';
+        const failedOrderId = resp?.error?.metadata?.order_id || orderId;
+        const failedPayId = resp?.error?.metadata?.payment_id || undefined;
         setStep('idle');
         setErrorMessage(desc);
-        syncMembershipState().catch(() => {});
+        recordFailedAttempt({
+          razorpay_order_id: failedOrderId,
+          razorpay_payment_id: failedPayId,
+          error_description: desc
+        }).catch(() => {});
       });
 
       rzp.open();
@@ -204,9 +224,15 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
   const handleRefreshStatus = async () => {
     if (isBusy) return;
     setErrorMessage(null);
+    setSuccessMessage(null);
     setStep('syncing');
-    await syncMembershipState();
+    const res = await reconcilePendingOrder(membershipPayment?.razorpayOrderId);
     setStep('idle');
+    if (res.success) {
+      setSuccessMessage(res.message);
+    } else if (res.error) {
+      setErrorMessage(res.error);
+    }
   };
 
   const statusBadgeClass =
@@ -233,6 +259,11 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
               <span className={`text-[11px] font-bold border px-2.5 py-0.5 rounded-full ${statusBadgeClass}`}>
                 Status: {membershipStatusLabel}
               </span>
+              {isTestMode && (
+                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 bg-cyan-500/15 border border-cyan-500/40 px-2.5 py-0.5 rounded-full">
+                  Test Mode
+                </span>
+              )}
             </div>
             <h3 className="text-2xl font-black text-white tracking-tight">
               Seller Lifetime Membership (₹999)
@@ -313,6 +344,14 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
           </div>
         )}
 
+        {/* Success Banner */}
+        {successMessage && (
+          <div className="p-3.5 rounded-2xl bg-emerald-950/60 border border-emerald-500/60 flex items-start gap-2.5 text-xs text-emerald-100 relative z-10">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed font-semibold">{successMessage}</span>
+          </div>
+        )}
+
         {/* Error Banner */}
         {errorMessage && (
           <div className="p-3.5 rounded-2xl bg-red-950/60 border border-red-500/60 flex items-start gap-2.5 text-xs text-red-100 relative z-10">
@@ -360,11 +399,14 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
           {isLifetimeSeller ? (
             <button
               type="button"
-              disabled
-              className="w-full py-3.5 rounded-2xl bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 font-extrabold text-sm flex items-center justify-center gap-2 cursor-default"
+              onClick={() => {
+                closeCheckout();
+                onSuccessRedirect?.();
+              }}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/25"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Lifetime Seller Pass Already Active</span>
+              <span>Continue to Unlocked Seller Dashboard</span>
             </button>
           ) : (
             <button
@@ -389,7 +431,11 @@ export const PayUCheckoutModal: React.FC<PayUCheckoutModalProps> = ({ onSuccessR
               ) : (
                 <>
                   <CreditCard className="w-4 h-4" />
-                  <span>Pay ₹999 with Razorpay</span>
+                  <span>
+                    {membershipStatus === 'failed' || errorMessage
+                      ? 'Retry ₹999 with Razorpay'
+                      : 'Pay ₹999 with Razorpay'}
+                  </span>
                 </>
               )}
             </button>

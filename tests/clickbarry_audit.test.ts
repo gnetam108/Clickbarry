@@ -248,3 +248,85 @@ test('Frontend and .env.example contain no window.alert/confirm calls or exposed
     assert.doesNotMatch(src, /\bSUPABASE_SERVICE_ROLE_KEY\b/, `${file} must not reference SUPABASE_SERVICE_ROLE_KEY`);
   }
 });
+
+test('Razorpay Edge Functions & config.toml enforce Test/Live server verification, idempotency, and webhook raw-body security', () => {
+  const configToml = fs.readFileSync(path.join(ROOT, 'supabase/config.toml'), 'utf8');
+  assert.match(configToml, /\[functions\.razorpay-webhook\][\s\S]*verify_jwt\s*=\s*false/);
+  assert.match(configToml, /\[functions\.razorpay-create-order\]/);
+  assert.match(configToml, /\[functions\.razorpay-verify-payment\]/);
+
+  const createOrderFn =
+    fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-create-order/index.ts'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-create-order/handler.ts'), 'utf8');
+  const verifyPayFn =
+    fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-verify-payment/index.ts'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-verify-payment/handler.ts'), 'utf8');
+  const webhookFn =
+    fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-webhook/index.ts'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'supabase/functions/razorpay-webhook/handler.ts'), 'utf8');
+
+  // Create order: 99900 paise INR, prevents duplicates, returns key_id & never key_secret
+  assert.match(createOrderFn, /MEMBERSHIP_AMOUNT_PAISE\s*=\s*99900/);
+  assert.match(createOrderFn, /already_paid:\s*true/);
+  assert.match(createOrderFn, /is_test_mode:\s*RAZORPAY_KEY_ID\.startsWith\("rzp_test_"\)/);
+  assert.doesNotMatch(createOrderFn, /key_secret\s*:/);
+
+  // Verify payment: HMAC-SHA256, live Razorpay API fetch, reconcile_order & record_failure
+  assert.match(verifyPayFn, /RAZORPAY_KEY_SECRET/);
+  assert.match(verifyPayFn, /verify_razorpay_seller_membership/);
+  assert.match(verifyPayFn, /reconcile_order/);
+  assert.match(verifyPayFn, /record_failure/);
+  assert.match(verifyPayFn, /timingSafeHexEqual/);
+
+  // Webhook: raw body read before JSON.parse, atomic claim, refund reversal
+  assert.match(webhookFn, /const rawBody = await req\.text\(\)/);
+  assert.match(webhookFn, /computeHmacSha256Hex\(RAZORPAY_WEBHOOK_SECRET,\s*rawBody\)/);
+  assert.match(webhookFn, /claim_razorpay_webhook_event/);
+  assert.match(webhookFn, /duplicate_event:\s*true/);
+  assert.match(webhookFn, /status:\s*"refunded"/);
+});
+
+test('Minimal Razorpay-only migration creates no wallet/referral/withdrawal/commission tables and restricts RPC to service_role', () => {
+  const rzpSql = fs.readFileSync(path.join(ROOT, 'clickbarry_razorpay_membership_migration.sql'), 'utf8');
+  const codeOnly = rzpSql
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('--'))
+    .join('\n');
+
+  assert.doesNotMatch(codeOnly, /\bpg_constraint\b/i);
+  assert.doesNotMatch(codeOnly, /\bpg_get_constraintdef\b/i);
+  assert.doesNotMatch(codeOnly, /\bDROP\s+TABLE\b/i);
+  assert.doesNotMatch(codeOnly, /\bDROP\s+COLUMN\b/i);
+  assert.doesNotMatch(codeOnly, /\bDROP\s+CONSTRAINT\b/i);
+  assert.doesNotMatch(codeOnly, /\bDROP\s+TRIGGER\b/i);
+  assert.doesNotMatch(codeOnly, /\bDROP\s+FUNCTION\b/i);
+  assert.doesNotMatch(codeOnly, /\bDROP\s+POLICY\b/i);
+  assert.doesNotMatch(codeOnly, /\bCREATE\s+OR\s+REPLACE\s+FUNCTION\b/i);
+  assert.doesNotMatch(codeOnly, /CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.protect_profile_privileges/i);
+  assert.doesNotMatch(codeOnly, /CREATE TABLE[^;]*(affiliate_wallets|wallet_ledger|withdrawal_requests|commission_records|referrals|referral_commissions|sales)/i);
+  assert.doesNotMatch(codeOnly, /CREATE\s+POLICY[^;]*\bON\s+public\.(products|profiles|website_settings)\b/i);
+  assert.doesNotMatch(codeOnly, /DROP\s+POLICY[^;]*\bON\s+public\.(products|profiles|website_settings)\b/i);
+  assert.doesNotMatch(codeOnly, /WHEN\s+duplicate_object\s+THEN\s+NULL/i);
+
+  assert.match(rzpSql, /AS\s+RESTRICTIVE/i);
+  assert.match(rzpSql, /to_jsonb\(p\)\s*\?\s*'role'/);
+  assert.match(rzpSql, /to_jsonb\(p\)\s*\?\s*'status'/);
+  assert.match(rzpSql, /uq_seller_membership_payments_razorpay_order_id/);
+  assert.match(rzpSql, /uq_seller_membership_payments_razorpay_payment_id/);
+  assert.match(rzpSql, /uq_razorpay_transactions_razorpay_event_id/);
+  assert.match(rzpSql, /uq_razorpay_webhook_events_event_id/);
+  assert.match(rzpSql, /claim_razorpay_webhook_event/);
+  assert.match(rzpSql, /lease_expires_at/);
+  assert.match(rzpSql, /attempt_count/);
+  assert.match(rzpSql, /NEW\.verification_source\s+IS\s+NULL\s+OR\s+NEW\.verification_source\s+NOT\s+IN/i);
+  assert.match(rzpSql, /information_schema\.parameters[\s\S]*ordinal_position/);
+  assert.match(rzpSql, /FROM\s+pg_policies/i);
+  assert.match(rzpSql, /REVOKE ALL ON FUNCTION public\.verify_razorpay_seller_membership[\s\S]*FROM PUBLIC, anon, authenticated/);
+  assert.match(rzpSql, /GRANT EXECUTE ON FUNCTION public\.verify_razorpay_seller_membership[\s\S]*TO service_role/);
+});
+
+
+

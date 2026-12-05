@@ -1,0 +1,132 @@
+export type BusinessType =
+  | 'Individual Creator'
+  | 'Digital Marketer'
+  | 'E-commerce Brand'
+  | 'Agency';
+
+export type SellerCategory =
+  | 'Tech & Electronics'
+  | 'Fashion & Beauty'
+  | 'Finance'
+  | 'Health & Fitness'
+  | 'Education'
+  | 'Software/SaaS'
+  | 'Other';
+
+export interface SocialLinks {
+  instagram: string;
+  youtube: string;
+  twitter: string;
+  website: string;
+}
+
+export interface PayoutSettings {
+  upiId: string;
+  accountHolderName: string;
+  accountNumber: string;
+  ifscCode: string;
+}
+
+export interface AffiliateLinkItem {
+  id: string;
+  title: string;
+  url: string;
+  category: SellerCategory;
+  clicks: number;
+  sales: number;
+  status: 'Active';
+  createdAt: string;
+}
+
+export interface ReferralActivityItem {
+  id: string;
+  referredSellerName: string;
+  amount: number;
+  status: 'Credited';
+  createdAt: string;
+}
+
+export interface WithdrawalHistoryItem {
+  id: string;
+  amount: number;
+  destination: string;
+  status: 'Processing' | 'Completed';
+  createdAt: string;
+}
+
+export interface SellerAccount {
+  id: string;
+  firstName: string;
+  surname: string;
+  email: string;
+  password: string;
+  countryCode: string;
+  mobileNumber: string;
+  businessType: BusinessType;
+  primaryCategory: SellerCategory;
+  businessDescription: string;
+  isActivated: boolean;
+  activatedAt: string | null;
+  guaranteePeriodDays: number;
+  guaranteeTargetMin: number;
+  guaranteeTargetMax: number;
+  guaranteeSalesCompleted: number;
+  referralCode: string;
+  referralBalance: number;
+  profilePhoto: string | null;
+  socialLinks: SocialLinks;
+  payoutSettings: PayoutSettings;
+  affiliateLinks: AffiliateLinkItem[];
+  referralHistory: ReferralActivityItem[];
+  withdrawalHistory: WithdrawalHistoryItem[];
+}
+
+export interface RegistrationDraft {
+  step: 1 | 2 | 3;
+  firstName: string;
+  surname: string;
+  email: string;
+  password: string;
+  countryCode: string;
+  mobileNumber: string;
+  businessType: BusinessType;
+  primaryCategory: SellerCategory;
+  businessDescription: string;
+  referredByCode: string;
+}
+
+export type DashboardSection = 'dashboard' | 'links' | 'referrals' | 'profile';
+
+export const BUSINESS_TYPES: BusinessType[] = [
+  'Individual Creator',
+  'Digital Marketer',
+  'E-commerce Brand',
+  'Agency',
+];
+
+export const SELLER_CATEGORIES: SellerCategory[] = [
+  'Tech & Electronics',
+  'Fashion & Beauty',
+  'Finance',
+  'Health & Fitness',
+  'Education',
+  'Software/SaaS',
+  'Other',
+];
+
+export interface CountryCodeOption {
+  code: string;
+  flag: string;
+  country: string;
+}
+
+export const COUNTRY_CODES: CountryCodeOption[] = [
+  { code: '+91', flag: '🇮🇳', country: 'India' },
+  { code: '+1', flag: '🇺🇸', country: 'United States' },
+  { code: '+44', flag: '🇬🇧', country: 'United Kingdom' },
+  { code: '+971', flag: '🇦🇪', country: 'UAE' },
+  { code: '+65', flag: '🇸🇬', country: 'Singapore' },
+  { code: '+61', flag: '🇦🇺', country: 'Australia' },
+  { code: '+49', flag: '🇩🇪', country: 'Germany' },
+  { code: '+1-CA', flag: '🇨🇦', country: 'Canada' },
+];
