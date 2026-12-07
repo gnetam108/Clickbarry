@@ -111,8 +111,11 @@ export const RegisterPage: React.FC = () => {
     setShowActivationModal(true);
   };
 
-  const handlePaymentConfirmed = () => {
-    activateAndRegisterSeller();
+  const handlePaymentConfirmed = async () => {
+    return activateAndRegisterSeller();
+  };
+
+  const handleActivationComplete = () => {
     setShowActivationModal(false);
     navigate('/dashboard', { replace: true });
   };
@@ -507,6 +510,7 @@ export const RegisterPage: React.FC = () => {
           updateDraft({ step: 2 });
         }}
         onConfirmPayment={handlePaymentConfirmed}
+        onComplete={handleActivationComplete}
       />
     </div>
   );

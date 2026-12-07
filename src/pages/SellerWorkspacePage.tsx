@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -24,6 +24,7 @@ import {
   Building2,
   Smartphone,
   CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
 import { useSellerPlatform } from '../context/SellerPlatformContext';
@@ -76,6 +77,7 @@ export const SellerWorkspacePage: React.FC = () => {
     recordLinkClick,
     simulateReferralBonus,
     withdrawReferralFunds,
+    uploadSellerPhoto,
     updateProfile,
     updatePayoutSettings,
     getRemainingGuaranteeDays,
@@ -132,6 +134,25 @@ export const SellerWorkspacePage: React.FC = () => {
   const [ifscCode, setIfscCode] = useState(currentSeller?.payoutSettings.ifscCode || '');
   const [payoutError, setPayoutError] = useState('');
   const [payoutSavedFlag, setPayoutSavedFlag] = useState(false);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+
+  useEffect(() => {
+    if (!currentSeller) return;
+    setNewCategory(currentSeller.primaryCategory || 'Tech & Electronics');
+    setFirstName(currentSeller.firstName || '');
+    setSurname(currentSeller.surname || '');
+    setProfilePhoto(currentSeller.profilePhoto || null);
+    setSocialInstagram(currentSeller.socialLinks.instagram || '');
+    setSocialYoutube(currentSeller.socialLinks.youtube || '');
+    setSocialTwitter(currentSeller.socialLinks.twitter || '');
+    setSocialWebsite(currentSeller.socialLinks.website || '');
+    setUpiId(currentSeller.payoutSettings.upiId || '');
+    setAccountHolderName(currentSeller.payoutSettings.accountHolderName || '');
+    setAccountNumber(currentSeller.payoutSettings.accountNumber || '');
+    setIfscCode(currentSeller.payoutSettings.ifscCode || '');
+    // Sync form controls whenever authenticated seller switches or hydrates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSeller?.id]);
 
   const filteredLinks = useMemo(() => {
     if (!currentSeller) return [];
@@ -240,20 +261,23 @@ export const SellerWorkspacePage: React.FC = () => {
     }
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
       showNotice('Please select an image smaller than 2 MB.', 'error');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setProfilePhoto(reader.result);
+    setIsUploadingPhoto(true);
+    try {
+      const uploadedUrl = await uploadSellerPhoto(file);
+      if (uploadedUrl) {
+        setProfilePhoto(uploadedUrl);
       }
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      setIsUploadingPhoto(false);
+      e.target.value = '';
+    }
   };
 
   const handleSaveProfile = (e: React.FormEvent) => {
@@ -319,8 +343,8 @@ export const SellerWorkspacePage: React.FC = () => {
     window.setTimeout(() => setPayoutSavedFlag(false), 2500);
   };
 
-  const handleLogout = () => {
-    logoutSeller();
+  const handleLogout = async () => {
+    await logoutSeller();
     navigate('/', { replace: true });
   };
 
@@ -1185,11 +1209,21 @@ export const SellerWorkspacePage: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
+                          disabled={isUploadingPhoto}
                           onClick={() => fileInputRef.current?.click()}
-                          className="h-9 px-3.5 rounded-lg border border-[#DADCE0] bg-white hover:bg-[#F8F9FA] text-xs font-semibold text-[#202124] inline-flex items-center gap-1.5 cursor-pointer"
+                          className="h-9 px-3.5 rounded-lg border border-[#DADCE0] bg-white hover:bg-[#F8F9FA] disabled:opacity-60 text-xs font-semibold text-[#202124] inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Upload className="w-3.5 h-3.5 text-[#1A73E8]" />
-                          <span>Upload Photo</span>
+                          {isUploadingPhoto ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 text-[#1A73E8] animate-spin" />
+                              <span>Uploading...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload className="w-3.5 h-3.5 text-[#1A73E8]" />
+                              <span>Upload Photo</span>
+                            </>
+                          )}
                         </button>
                         {profilePhoto && (
                           <button

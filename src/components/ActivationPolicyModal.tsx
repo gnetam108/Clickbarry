@@ -14,7 +14,8 @@ interface ActivationPolicyModalProps {
   sellerName: string;
   sellerEmail: string;
   onClose?: () => void;
-  onConfirmPayment: () => void;
+  onConfirmPayment: () => Promise<{ success: boolean; error?: string }>;
+  onComplete: () => void;
 }
 
 export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
@@ -23,6 +24,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
   sellerEmail,
   onClose,
   onConfirmPayment,
+  onComplete,
 }) => {
   const [agreed, setAgreed] = useState(false);
   const [paymentStage, setPaymentStage] = useState<'idle' | 'processing' | 'success'>('idle');
@@ -30,7 +32,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handlePayClick = () => {
+  const handlePayClick = async () => {
     if (!agreed) {
       setValidationError(
         'Please confirm that you agree to the Terms, Sales Guarantee & Strict Content Policy.'
@@ -40,12 +42,18 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
     setValidationError('');
     setPaymentStage('processing');
 
+    await new Promise((resolve) => window.setTimeout(resolve, 650));
+    const result = await onConfirmPayment();
+    if (!result.success) {
+      setPaymentStage('idle');
+      setValidationError(result.error || 'Could not complete seller activation. Please try again.');
+      return;
+    }
+
+    setPaymentStage('success');
     window.setTimeout(() => {
-      setPaymentStage('success');
-      window.setTimeout(() => {
-        onConfirmPayment();
-      }, 950);
-    }, 1250);
+      onComplete();
+    }, 850);
   };
 
   return (

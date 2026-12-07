@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
 import {
   SellerPlatformProvider,
   useSellerPlatform,
@@ -18,8 +18,16 @@ import { SellerWorkspacePage } from './pages/SellerWorkspacePage';
 const RequireVerifiedSeller: React.FC<{ children: React.ReactElement }> = ({
   children,
 }) => {
-  const { currentSeller } = useSellerPlatform();
+  const { currentSeller, isAuthLoading } = useSellerPlatform();
 
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FA] flex flex-col items-center justify-center gap-3 text-[#5F6368]">
+        <Loader2 className="w-6 h-6 text-[#1A73E8] animate-spin" />
+        <p className="text-sm font-medium">Loading your Clickbarry Seller workspace...</p>
+      </div>
+    );
+  }
   if (!currentSeller) {
     return <Navigate to="/auth" replace />;
   }

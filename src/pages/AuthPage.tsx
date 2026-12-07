@@ -9,6 +9,7 @@ import {
   UserPlus,
   ShieldCheck,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
 import {
@@ -33,20 +34,27 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError('');
     if (!email.trim() || !password) {
       setError('Please enter both your registered email address and password.');
       return;
     }
-    const res = loginSeller(email, password);
-    if (!res.success) {
-      setError(res.error || 'Unable to sign in.');
-      return;
+    setIsSubmitting(true);
+    try {
+      const res = await loginSeller(email, password);
+      if (!res.success) {
+        setError(res.error || 'Unable to sign in.');
+        return;
+      }
+      navigate('/dashboard', { replace: true });
+    } finally {
+      setIsSubmitting(false);
     }
-    navigate('/dashboard', { replace: true });
   };
 
   const handleDemoLogin = () => {
@@ -223,10 +231,20 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
 
               <button
                 type="submit"
-                className="w-full h-11 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                disabled={isSubmitting}
+                className="w-full h-11 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-70 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <span>Sign In to Dashboard</span>
-                <ArrowRight className="w-4 h-4" />
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Signing In...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Sign In to Dashboard</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
 
               {/* Demo Credentials Helper */}
