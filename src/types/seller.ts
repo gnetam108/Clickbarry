@@ -50,7 +50,7 @@ export interface WithdrawalHistoryItem {
   id: string;
   amount: number;
   destination: string;
-  status: 'Processing' | 'Completed' | 'Rejected';
+  status: 'Processing' | 'Paid' | 'Completed' | 'Rejected';
   createdAt: string;
   processedAt?: string;
 }
@@ -68,13 +68,16 @@ export interface SellerAccount {
   businessDescription: string;
   isActivated: boolean;
   adminApproved?: boolean;
+  approvalStatus?: 'pending' | 'approved' | 'banned' | 'refunded';
   isBanned?: boolean;
+  isRefunded?: boolean;
   bannedAt?: string | null;
   activatedAt: string | null;
   guaranteePeriodDays: number;
   guaranteeTargetMin: number;
   guaranteeTargetMax: number;
   guaranteeSalesCompleted: number;
+  salesCount?: number;
   referralCode: string;
   referralBalance: number;
   profilePhoto: string | null;

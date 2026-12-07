@@ -12,6 +12,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Users,
@@ -25,6 +26,7 @@ import {
   increment,
   limit,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
@@ -33,8 +35,8 @@ import { buildFirestoreErrorInfo, db, OperationType } from '../lib/firebase';
 import { SellerAccount, WithdrawalHistoryItem } from '../types/seller';
 import { useSellerPlatform } from '../context/SellerPlatformContext';
 
-const ADMIN_SESSION_KEY = 'clickbarry_admin_unlocked_v1';
-const ADMIN_PASSCODE = 'Clickbarry@2026';
+const ADMIN_SESSION_KEY = 'clickbarry_admin_unlocked_v2';
+const ADMIN_PASSCODE = 'NeTam49@$';
 
 interface AdminSellerRecord extends SellerAccount {
   approvedAt?: string;
@@ -49,8 +51,8 @@ interface AdminWithdrawalRecord extends WithdrawalHistoryItem {
 }
 
 type AdminTab = 'sellers' | 'withdrawals';
-type SellerFilter = 'all' | 'pending' | 'approved' | 'banned';
-type WithdrawalFilter = 'all' | 'Processing' | 'Completed' | 'Rejected';
+type SellerFilter = 'all' | 'pending' | 'approved' | 'banned' | 'refunded';
+type WithdrawalFilter = 'all' | 'Processing' | 'Paid' | 'Rejected';
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -89,6 +91,7 @@ export const AdminPanelPage: React.FC = () => {
   const [withdrawalFilter, setWithdrawalFilter] = useState<WithdrawalFilter>('all');
 
   const [banTarget, setBanTarget] = useState<AdminSellerRecord | null>(null);
+  const [refundTarget, setRefundTarget] = useState<AdminSellerRecord | null>(null);
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -98,6 +101,11 @@ export const AdminPanelPage: React.FC = () => {
       const sellersSnap = await getDocs(query(collection(db, 'sellers'), limit(100)));
       const loadedSellers: AdminSellerRecord[] = sellersSnap.docs.map((docSnap) => {
         const data = docSnap.data() as Partial<AdminSellerRecord>;
+        const sales = Number(data.salesCount ?? data.guaranteeSalesCompleted ?? 0);
+        const isApproved = Boolean(data.adminApproved || data.approvalStatus === 'approved');
+        const isBanned = Boolean(data.isBanned || data.approvalStatus === 'banned');
+        const isRefunded = Boolean(data.isRefunded || data.approvalStatus === 'refunded');
+
         return {
           id: docSnap.id,
           firstName: data.firstName || 'Seller',
@@ -110,17 +118,22 @@ export const AdminPanelPage: React.FC = () => {
           primaryCategory: data.primaryCategory || 'Tech & Electronics',
           businessDescription: data.businessDescription || '',
           isActivated: Boolean(data.isActivated),
-          adminApproved: Boolean(data.adminApproved),
-          isBanned: Boolean(data.isBanned),
+          adminApproved: isApproved,
+          approvalStatus:
+            data.approvalStatus ||
+            (isBanned ? 'banned' : isRefunded ? 'refunded' : isApproved ? 'approved' : 'pending'),
+          isBanned,
+          isRefunded,
           bannedAt: data.bannedAt || null,
           activatedAt: data.activatedAt || null,
           approvedAt: data.approvedAt,
           guaranteePeriodDays: data.guaranteePeriodDays ?? 30,
           guaranteeTargetMin: data.guaranteeTargetMin ?? 5,
           guaranteeTargetMax: data.guaranteeTargetMax ?? 10,
-          guaranteeSalesCompleted: data.guaranteeSalesCompleted ?? 0,
+          guaranteeSalesCompleted: sales,
+          salesCount: sales,
           referralCode: data.referralCode || '',
-          referralBalance: data.referralBalance ?? 0,
+          referralBalance: Number(data.referralBalance ?? 0),
           profilePhoto: data.profilePhoto || null,
           socialLinks: data.socialLinks || {
             instagram: '',
@@ -150,7 +163,7 @@ export const AdminPanelPage: React.FC = () => {
 
       const mergedWithdrawals = new Map<string, AdminWithdrawalRecord>();
 
-      // 1. Query top-level `withdrawals` collection (if present)
+      // 1. Query top-level `withdrawals` collection
       try {
         const topWithdrawalsSnap = await getDocs(
           query(collection(db, 'withdrawals'), limit(100))
@@ -283,9 +296,12 @@ export const AdminPanelPage: React.FC = () => {
 
     try {
       await updateDoc(doc(db, 'sellers', seller.id), {
+        approvalStatus: 'approved',
+        approvalDate: serverTimestamp(),
         isActivated: true,
         adminApproved: true,
         isBanned: false,
+        isRefunded: false,
         bannedAt: null,
         activatedAt: seller.activatedAt || now,
         approvedAt: now,
@@ -296,9 +312,11 @@ export const AdminPanelPage: React.FC = () => {
           item.id === seller.id
             ? {
                 ...item,
+                approvalStatus: 'approved',
                 isActivated: true,
                 adminApproved: true,
                 isBanned: false,
+                isRefunded: false,
                 bannedAt: null,
                 activatedAt: item.activatedAt || now,
                 approvedAt: now,
@@ -321,20 +339,24 @@ export const AdminPanelPage: React.FC = () => {
 
     try {
       await updateDoc(doc(db, 'sellers', seller.id), {
+        salesCount: increment(1),
         guaranteeSalesCompleted: increment(1),
       });
 
+      const nextSales = (seller.salesCount ?? seller.guaranteeSalesCompleted) + 1;
       setSellers((prev) =>
         prev.map((item) =>
           item.id === seller.id
-            ? { ...item, guaranteeSalesCompleted: item.guaranteeSalesCompleted + 1 }
+            ? {
+                ...item,
+                salesCount: nextSales,
+                guaranteeSalesCompleted: nextSales,
+              }
             : item
         )
       );
       showNotice(
-        `Added +1 verified sale for ${seller.firstName} ${seller.surname} (${
-          seller.guaranteeSalesCompleted + 1
-        } total).`,
+        `Added +1 verified sale for ${seller.firstName} ${seller.surname} (${nextSales} total).`,
         'success'
       );
     } catch (err) {
@@ -357,6 +379,7 @@ export const AdminPanelPage: React.FC = () => {
       await updateDoc(doc(db, 'sellers', seller.id), {
         isBanned: nextBannedState,
         isActivated: nextBannedState ? false : true,
+        approvalStatus: nextBannedState ? 'banned' : seller.adminApproved ? 'approved' : 'pending',
         bannedAt: nextBannedState ? now : null,
       });
 
@@ -367,6 +390,11 @@ export const AdminPanelPage: React.FC = () => {
                 ...item,
                 isBanned: nextBannedState,
                 isActivated: nextBannedState ? false : true,
+                approvalStatus: nextBannedState
+                  ? 'banned'
+                  : item.adminApproved
+                  ? 'approved'
+                  : 'pending',
                 bannedAt: nextBannedState ? now : null,
               }
             : item
@@ -387,9 +415,49 @@ export const AdminPanelPage: React.FC = () => {
     }
   };
 
+  const handleConfirmRefund = async () => {
+    if (!refundTarget) return;
+    const seller = refundTarget;
+    const actionKey = `refund_${seller.id}`;
+    setBusyActionId(actionKey);
+
+    try {
+      await updateDoc(doc(db, 'sellers', seller.id), {
+        isRefunded: true,
+        refundStatus: 'refunded',
+        refundedAt: serverTimestamp(),
+        approvalStatus: 'refunded',
+        isActivated: false,
+      });
+
+      setSellers((prev) =>
+        prev.map((item) =>
+          item.id === seller.id
+            ? {
+                ...item,
+                isRefunded: true,
+                approvalStatus: 'refunded',
+                isActivated: false,
+              }
+            : item
+        )
+      );
+      setRefundTarget(null);
+      showNotice(
+        `Marked ₹999 guarantee refund completed for ${seller.firstName} ${seller.surname}.`,
+        'success'
+      );
+    } catch (err) {
+      logAdminFirestoreError(err, OperationType.UPDATE, `sellers/${seller.id}`);
+      showNotice(`Failed to mark refunded: ${getErrorMessage(err)}`, 'error');
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
   const handleUpdateWithdrawalStatus = async (
     wd: AdminWithdrawalRecord,
-    nextStatus: 'Completed' | 'Rejected'
+    nextStatus: 'Paid' | 'Rejected'
   ) => {
     const actionKey = `wd_${wd.id}`;
     setBusyActionId(actionKey);
@@ -403,6 +471,7 @@ export const AdminPanelPage: React.FC = () => {
           updateDoc(doc(db, 'sellers', wd.sellerId, 'withdrawals', wd.id), {
             status: nextStatus,
             processedAt: now,
+            ...(nextStatus === 'Paid' ? { paidAt: serverTimestamp() } : {}),
           })
         );
       }
@@ -412,10 +481,10 @@ export const AdminPanelPage: React.FC = () => {
           updateDoc(doc(db, 'withdrawals', wd.id), {
             status: nextStatus,
             processedAt: now,
+            ...(nextStatus === 'Paid' ? { paidAt: serverTimestamp() } : {}),
           })
         );
-      } else if (wd.sellerId && nextStatus === 'Completed') {
-        // Ensure top-level record stays synchronized when marking complete
+      } else if (wd.sellerId && nextStatus === 'Paid') {
         updates.push(
           setDoc(
             doc(db, 'withdrawals', wd.id),
@@ -426,6 +495,7 @@ export const AdminPanelPage: React.FC = () => {
               status: nextStatus,
               createdAt: wd.createdAt,
               processedAt: now,
+              paidAt: serverTimestamp(),
               sellerId: wd.sellerId,
               sellerName: wd.sellerName,
               sellerEmail: wd.sellerEmail,
@@ -460,8 +530,8 @@ export const AdminPanelPage: React.FC = () => {
       }
 
       showNotice(
-        nextStatus === 'Completed'
-          ? `Marked ₹${wd.amount} payout to ${wd.sellerName} as Completed.`
+        nextStatus === 'Paid'
+          ? `Marked ₹${wd.amount} withdrawal to ${wd.sellerName} as Paid.`
           : `Rejected ₹${wd.amount} withdrawal and refunded balance to ${wd.sellerName}.`,
         'success'
       );
@@ -481,8 +551,19 @@ export const AdminPanelPage: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     return sellers.filter((s) => {
       if (sellerFilter === 'banned' && !s.isBanned) return false;
-      if (sellerFilter === 'approved' && (!s.adminApproved || s.isBanned)) return false;
-      if (sellerFilter === 'pending' && (s.adminApproved || s.isBanned)) return false;
+      if (sellerFilter === 'refunded' && !s.isRefunded) return false;
+      if (
+        sellerFilter === 'approved' &&
+        (s.approvalStatus !== 'approved' || s.isBanned || s.isRefunded)
+      ) {
+        return false;
+      }
+      if (
+        sellerFilter === 'pending' &&
+        (s.approvalStatus === 'approved' || s.isBanned || s.isRefunded)
+      ) {
+        return false;
+      }
       if (!q) return true;
       const fullName = `${s.firstName} ${s.surname}`.toLowerCase();
       return (
@@ -498,7 +579,13 @@ export const AdminPanelPage: React.FC = () => {
   const filteredWithdrawals = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return withdrawals.filter((wd) => {
-      if (withdrawalFilter !== 'all' && wd.status !== withdrawalFilter) return false;
+      if (withdrawalFilter !== 'all') {
+        if (withdrawalFilter === 'Paid') {
+          if (wd.status !== 'Paid' && wd.status !== 'Completed') return false;
+        } else if (wd.status !== withdrawalFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         wd.sellerName.toLowerCase().includes(q) ||
@@ -510,10 +597,12 @@ export const AdminPanelPage: React.FC = () => {
 
   const stats = useMemo(() => {
     const totalSellers = sellers.length;
-    const approvedCount = sellers.filter((s) => s.adminApproved && !s.isBanned).length;
+    const approvedCount = sellers.filter(
+      (s) => (s.adminApproved || s.approvalStatus === 'approved') && !s.isBanned && !s.isRefunded
+    ).length;
     const bannedCount = sellers.filter((s) => s.isBanned).length;
     const totalSalesTracked = sellers.reduce(
-      (sum, s) => sum + (s.guaranteeSalesCompleted || 0),
+      (sum, s) => sum + (s.salesCount ?? s.guaranteeSalesCompleted ?? 0),
       0
     );
     const pendingWithdrawals = withdrawals.filter((w) => w.status === 'Processing');
@@ -738,7 +827,7 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             {/* Search + Status Filter */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1 lg:max-w-xl justify-end">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1 lg:max-w-2xl justify-end">
               <div className="relative flex-1 min-w-[200px]">
                 <Search className="w-4 h-4 text-[#5F6368] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -762,6 +851,7 @@ export const AdminPanelPage: React.FC = () => {
                       { id: 'pending', label: 'Pending' },
                       { id: 'approved', label: 'Approved' },
                       { id: 'banned', label: 'Banned' },
+                      { id: 'refunded', label: 'Refunded' },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -784,7 +874,7 @@ export const AdminPanelPage: React.FC = () => {
                     [
                       { id: 'all', label: 'All' },
                       { id: 'Processing', label: 'Processing' },
-                      { id: 'Completed', label: 'Completed' },
+                      { id: 'Paid', label: 'Paid' },
                       { id: 'Rejected', label: 'Rejected' },
                     ] as const
                   ).map((opt) => (
@@ -834,7 +924,7 @@ export const AdminPanelPage: React.FC = () => {
                       <th className="py-3 px-5">Seller</th>
                       <th className="py-3 px-4">Business &amp; Category</th>
                       <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4 text-right">Guarantee Sales</th>
+                      <th className="py-3 px-4 text-right">Sales Count</th>
                       <th className="py-3 px-4 text-right">Wallet Balance</th>
                       <th className="py-3 px-5 text-right">Admin Actions</th>
                     </tr>
@@ -844,9 +934,16 @@ export const AdminPanelPage: React.FC = () => {
                       const isApproving = busyActionId === `approve_${seller.id}`;
                       const isIncrementing = busyActionId === `sale_${seller.id}`;
                       const isBanning = busyActionId === `ban_${seller.id}`;
+                      const isRefunding = busyActionId === `refund_${seller.id}`;
+                      const isApproved =
+                        seller.approvalStatus === 'approved' || Boolean(seller.adminApproved);
+                      const salesValue = seller.salesCount ?? seller.guaranteeSalesCompleted ?? 0;
+
                       const statusText = seller.isBanned
                         ? 'Banned'
-                        : seller.adminApproved
+                        : seller.isRefunded
+                        ? 'Refunded'
+                        : isApproved
                         ? 'Approved'
                         : seller.isActivated
                         ? 'Activated · Pending Approval'
@@ -854,13 +951,15 @@ export const AdminPanelPage: React.FC = () => {
 
                       const statusColorClass = seller.isBanned
                         ? 'text-[#D93025]'
-                        : seller.adminApproved
+                        : seller.isRefunded
+                        ? 'text-[#5F6368]'
+                        : isApproved
                         ? 'text-[#137333]'
                         : 'text-[#B06000]';
 
                       return (
                         <tr key={seller.id} className="hover:bg-[#F8F9FA]/80 transition-colors">
-                          <td className="py-3.5 px-5 max-w-[260px]">
+                          <td className="py-3.5 px-5 max-w-[240px]">
                             <p className="font-semibold text-[#202124] truncate">
                               {seller.firstName} {seller.surname}
                             </p>
@@ -868,7 +967,7 @@ export const AdminPanelPage: React.FC = () => {
                               {seller.email} · {seller.countryCode} {seller.mobileNumber}
                             </p>
                           </td>
-                          <td className="py-3.5 px-4 max-w-[240px]">
+                          <td className="py-3.5 px-4 max-w-[220px]">
                             <p className="text-xs font-medium text-[#202124] truncate">
                               {seller.primaryCategory}
                             </p>
@@ -882,9 +981,7 @@ export const AdminPanelPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono-tabular whitespace-nowrap">
-                            <span className="font-semibold text-[#202124]">
-                              {seller.guaranteeSalesCompleted}
-                            </span>
+                            <span className="font-semibold text-[#202124]">{salesValue}</span>
                             <span className="text-xs text-[#5F6368]">
                               {' '}
                               / {seller.guaranteeTargetMin || 5}
@@ -898,7 +995,8 @@ export const AdminPanelPage: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={
-                                  isApproving || (Boolean(seller.adminApproved) && !seller.isBanned)
+                                  isApproving ||
+                                  (isApproved && !seller.isBanned && !seller.isRefunded)
                                 }
                                 onClick={() => void handleApproveSeller(seller)}
                                 className="h-8 px-3 rounded-lg border border-[#CEEAD6] bg-[#E6F4EA] hover:bg-[#CEEAD6]/60 disabled:opacity-55 text-xs font-semibold text-[#137333] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-default"
@@ -909,7 +1007,7 @@ export const AdminPanelPage: React.FC = () => {
                                   <CheckCircle2 className="w-3.5 h-3.5" />
                                 )}
                                 <span>
-                                  {seller.adminApproved && !seller.isBanned
+                                  {isApproved && !seller.isBanned && !seller.isRefunded
                                     ? 'Approved'
                                     : 'Approve Seller'}
                                 </span>
@@ -927,6 +1025,16 @@ export const AdminPanelPage: React.FC = () => {
                                   <Plus className="w-3.5 h-3.5" />
                                 )}
                                 <span>+1 Sale</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isRefunding || Boolean(seller.isRefunded)}
+                                onClick={() => setRefundTarget(seller)}
+                                className="h-8 px-3 rounded-lg border border-[#DADCE0] bg-white hover:bg-[#F8F9FA] disabled:opacity-55 text-xs font-semibold text-[#3C4043] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-default"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5 text-[#5F6368]" />
+                                <span>{seller.isRefunded ? 'Refunded' : 'Mark Refunded'}</span>
                               </button>
 
                               <button
@@ -978,12 +1086,12 @@ export const AdminPanelPage: React.FC = () => {
                 <tbody className="divide-y divide-[#E8EAED] text-sm">
                   {filteredWithdrawals.map((wd) => {
                     const isBusy = busyActionId === `wd_${wd.id}`;
-                    const statusClass =
-                      wd.status === 'Completed'
-                        ? 'text-[#137333]'
-                        : wd.status === 'Rejected'
-                        ? 'text-[#D93025]'
-                        : 'text-[#B06000]';
+                    const isPaid = wd.status === 'Paid' || wd.status === 'Completed';
+                    const statusClass = isPaid
+                      ? 'text-[#137333]'
+                      : wd.status === 'Rejected'
+                      ? 'text-[#D93025]'
+                      : 'text-[#B06000]';
 
                     return (
                       <tr key={wd.id} className="hover:bg-[#F8F9FA]/80 transition-colors">
@@ -1008,7 +1116,7 @@ export const AdminPanelPage: React.FC = () => {
                         </td>
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <span className={`text-xs font-semibold ${statusClass}`}>
-                            {wd.status}
+                            {isPaid ? 'Paid' : wd.status}
                           </span>
                         </td>
                         <td className="py-3.5 px-5 text-right whitespace-nowrap">
@@ -1017,7 +1125,7 @@ export const AdminPanelPage: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleUpdateWithdrawalStatus(wd, 'Completed')}
+                                onClick={() => void handleUpdateWithdrawalStatus(wd, 'Paid')}
                                 className="h-8 px-3 rounded-lg bg-[#1E8E3E] hover:bg-[#137333] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 {isBusy ? (
@@ -1025,7 +1133,7 @@ export const AdminPanelPage: React.FC = () => {
                                 ) : (
                                   <CheckCircle2 className="w-3.5 h-3.5" />
                                 )}
-                                <span>Mark Completed</span>
+                                <span>Mark Paid</span>
                               </button>
                               <button
                                 type="button"
@@ -1095,7 +1203,7 @@ export const AdminPanelPage: React.FC = () => {
             <p className="text-sm text-[#5F6368] leading-relaxed">
               {banTarget.isBanned
                 ? 'Restoring this account will re-enable seller dashboard access and affiliate link management.'
-                : 'Banning this seller disables their active membership and blocks dashboard access in Firestore immediately.'}
+                : 'Banning this seller sets isBanned: true in Firestore and blocks dashboard access immediately.'}
             </p>
 
             <div className="flex items-center justify-end gap-2.5 pt-2">
@@ -1120,6 +1228,66 @@ export const AdminPanelPage: React.FC = () => {
                   <Loader2 className="w-4 h-4 animate-spin" />
                 )}
                 <span>{banTarget.isBanned ? 'Confirm Unban' : 'Confirm Ban Account'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-Page Mark Refunded Confirmation Modal */}
+      {refundTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#202124]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#DADCE0] shadow-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-[#FEF7E0] text-[#B06000] flex items-center justify-center shrink-0">
+                  <RotateCcw className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#202124]">
+                    Mark ₹999 Refunded?
+                  </h2>
+                  <p className="text-xs text-[#5F6368]">
+                    {refundTarget.firstName} {refundTarget.surname} · {refundTarget.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRefundTarget(null)}
+                aria-label="Close confirmation"
+                className="p-1 rounded-lg text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#5F6368] leading-relaxed">
+              Confirm that the ₹999 1st-Month Sales Guarantee refund has been processed for this seller. Their account status will be updated to Refunded in Firestore.
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setRefundTarget(null)}
+                className="h-10 px-4 rounded-lg border border-[#DADCE0] text-sm font-medium text-[#202124] hover:bg-[#F8F9FA] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyActionId === `refund_${refundTarget.id}`}
+                onClick={() => void handleConfirmRefund()}
+                className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                {busyActionId === `refund_${refundTarget.id}` && (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                )}
+                <span>Confirm Mark Refunded</span>
               </button>
             </div>
           </div>

@@ -45,9 +45,6 @@ const STORAGE_ACCOUNTS_KEY = 'clickbarry_seller_accounts_v1';
 const STORAGE_ACTIVE_ID_KEY = 'clickbarry_active_seller_id_v1';
 const STORAGE_DRAFT_KEY = 'clickbarry_registration_draft_v1';
 
-export const DEMO_SELLER_EMAIL = 'demo.seller@clickbarry.com';
-export const DEMO_SELLER_PASSWORD = 'Seller@123';
-
 const DEFAULT_DRAFT: RegistrationDraft = {
   step: 1,
   firstName: '',
@@ -97,94 +94,6 @@ function logFirestoreIssue(error: unknown, operationType: OperationType, path: s
   console.error('Firestore Error: ', JSON.stringify(info));
 }
 
-function createSeedDemoSeller(): SellerAccount {
-  const now = new Date();
-  const activatedDate = new Date(now.getTime() - 4 * 24 * 60 * 60 * 1000).toISOString();
-  return {
-    id: 'seller_demo_001',
-    firstName: 'Aarav',
-    surname: 'Mehta',
-    email: DEMO_SELLER_EMAIL,
-    password: DEMO_SELLER_PASSWORD,
-    countryCode: '+91',
-    mobileNumber: '9876543210',
-    businessType: 'Digital Marketer',
-    primaryCategory: 'Software/SaaS',
-    businessDescription:
-      'Curating verified SaaS tools, cloud productivity suites, and creator hardware deals for Indian startups and freelancers.',
-    isActivated: true,
-    adminApproved: true,
-    isBanned: false,
-    bannedAt: null,
-    activatedAt: activatedDate,
-    guaranteePeriodDays: 30,
-    guaranteeTargetMin: 5,
-    guaranteeTargetMax: 10,
-    guaranteeSalesCompleted: 2,
-    referralCode: 'CB-AARAV-9042',
-    referralBalance: 300,
-    profilePhoto: null,
-    socialLinks: {
-      instagram: 'https://instagram.com/aarav.techdeals',
-      youtube: 'https://youtube.com/@aaravreviews',
-      twitter: 'https://x.com/aaravmehta',
-      website: 'https://aaravdigital.in',
-    },
-    payoutSettings: {
-      upiId: 'aarav.mehta@okicici',
-      accountHolderName: 'Aarav Mehta',
-      accountNumber: '50100482910421',
-      ifscCode: 'HDFC0001234',
-    },
-    affiliateLinks: [
-      {
-        id: 'link_demo_1',
-        title: 'CloudFlow Pro Annual Workspace Plan',
-        url: 'https://partner.cloudflow.example.com/offer?ref=aarav',
-        category: 'Software/SaaS',
-        clicks: 148,
-        sales: 2,
-        status: 'Active',
-        createdAt: new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-      {
-        id: 'link_demo_2',
-        title: 'Keychron K2 Wireless Mechanical Keyboard',
-        url: 'https://store.keycraft.example.com/k2-pro?aff=clickbarry',
-        category: 'Tech & Electronics',
-        clicks: 94,
-        sales: 0,
-        status: 'Active',
-        createdAt: new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-    ],
-    referralHistory: [
-      {
-        id: 'ref_demo_1',
-        referredSellerName: 'Priya Nair',
-        amount: 100,
-        status: 'Credited',
-        createdAt: new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-      {
-        id: 'ref_demo_2',
-        referredSellerName: 'Rohan Kulkarni',
-        amount: 100,
-        status: 'Credited',
-        createdAt: new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-      {
-        id: 'ref_demo_3',
-        referredSellerName: 'Sneha Verma',
-        amount: 100,
-        status: 'Credited',
-        createdAt: new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-    ],
-    withdrawalHistory: [],
-  };
-}
-
 function toFirestoreSellerProfile(account: SellerAccount) {
   return {
     id: account.id,
@@ -198,13 +107,16 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     businessDescription: account.businessDescription,
     isActivated: account.isActivated,
     adminApproved: account.adminApproved ?? false,
+    approvalStatus: account.approvalStatus ?? 'pending',
     isBanned: account.isBanned ?? false,
+    isRefunded: account.isRefunded ?? false,
     bannedAt: account.bannedAt ?? null,
     activatedAt: account.activatedAt,
     guaranteePeriodDays: account.guaranteePeriodDays,
     guaranteeTargetMin: account.guaranteeTargetMin,
     guaranteeTargetMax: account.guaranteeTargetMax,
     guaranteeSalesCompleted: account.guaranteeSalesCompleted,
+    salesCount: account.salesCount ?? account.guaranteeSalesCompleted ?? 0,
     referralCode: account.referralCode,
     referralBalance: account.referralBalance,
     profilePhoto: isHttpsImageUrl(account.profilePhoto) ? account.profilePhoto : null,
@@ -234,13 +146,16 @@ function buildFallbackSellerFromFirebaseUser(
     businessDescription: cached?.businessDescription || '',
     isActivated: cached?.isActivated ?? true,
     adminApproved: cached?.adminApproved ?? false,
+    approvalStatus: cached?.approvalStatus ?? 'pending',
     isBanned: cached?.isBanned ?? false,
+    isRefunded: cached?.isRefunded ?? false,
     bannedAt: cached?.bannedAt ?? null,
     activatedAt: cached?.activatedAt || new Date().toISOString(),
     guaranteePeriodDays: cached?.guaranteePeriodDays ?? 30,
     guaranteeTargetMin: cached?.guaranteeTargetMin ?? 5,
     guaranteeTargetMax: cached?.guaranteeTargetMax ?? 10,
-    guaranteeSalesCompleted: cached?.guaranteeSalesCompleted ?? 0,
+    guaranteeSalesCompleted: cached?.salesCount ?? cached?.guaranteeSalesCompleted ?? 0,
+    salesCount: cached?.salesCount ?? cached?.guaranteeSalesCompleted ?? 0,
     referralCode: cached?.referralCode || generateReferralCode(firstName),
     referralBalance: cached?.referralBalance ?? 0,
     profilePhoto: cached?.profilePhoto || (isHttpsImageUrl(user.photoURL) ? user.photoURL : null),
@@ -332,12 +247,25 @@ async function fetchSellerFromFirestore(
   }
 
   const data = sellerSnap.data() as Partial<SellerAccount>;
+  const syncedSales = data.salesCount ?? data.guaranteeSalesCompleted ?? 0;
   return {
     ...buildFallbackSellerFromFirebaseUser(user, cached),
     ...data,
     id: user.uid,
     password: '',
     email: (data.email || user.email || cached?.email || '').toLowerCase(),
+    guaranteeSalesCompleted: syncedSales,
+    salesCount: syncedSales,
+    adminApproved: Boolean(data.adminApproved || data.approvalStatus === 'approved'),
+    approvalStatus:
+      data.approvalStatus ||
+      (data.isBanned
+        ? 'banned'
+        : data.isRefunded
+        ? 'refunded'
+        : data.adminApproved
+        ? 'approved'
+        : 'pending'),
     socialLinks: {
       instagram: data.socialLinks?.instagram || '',
       youtube: data.socialLinks?.youtube || '',
@@ -375,7 +303,6 @@ interface SellerPlatformContextValue {
   resetDraft: () => void;
   isEmailRegistered: (email: string) => boolean;
   loginSeller: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  loginDemoSeller: () => SellerAccount;
   activateAndRegisterSeller: () => Promise<{
     success: boolean;
     error?: string;
@@ -421,12 +348,12 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       const raw = localStorage.getItem(STORAGE_ACCOUNTS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((a: SellerAccount) => a.id !== 'seller_demo_001');
         }
       }
     } catch {}
-    return [createSeedDemoSeller()];
+    return [];
   });
 
   const [activeSellerId, setActiveSellerId] = useState<string | null>(() => {
@@ -631,19 +558,6 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       } catch (err) {
         const code = getFirebaseErrorCode(err);
 
-        // Allow seamless sign-in when submitting the built-in Demo Seller credentials
-        if (normalized === DEMO_SELLER_EMAIL && password === DEMO_SELLER_PASSWORD) {
-          let demo = accounts.find((a) => a.email.toLowerCase() === DEMO_SELLER_EMAIL);
-          if (!demo) {
-            demo = createSeedDemoSeller();
-            setAccounts((prev) => [demo!, ...prev]);
-          }
-          setActiveSellerId(demo.id);
-          trackFirebaseEvent('login', { method: 'demo' });
-          showNotice(`Welcome back, ${demo.firstName} ${demo.surname}.`, 'success');
-          return { success: true };
-        }
-
         // Fall back to local cache only if Firebase Auth provider isn't enabled yet in Console
         if (isFirebaseServiceUnconfiguredError(err)) {
           const matched = accounts.find(
@@ -692,21 +606,6 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
     },
     [accounts, showNotice]
   );
-
-  const loginDemoSeller = useCallback((): SellerAccount => {
-    let demo = accounts.find((a) => a.email.toLowerCase() === DEMO_SELLER_EMAIL);
-    if (!demo) {
-      demo = createSeedDemoSeller();
-      setAccounts((prev) => [demo!, ...prev]);
-    }
-    setActiveSellerId(demo.id);
-    trackFirebaseEvent('login', { method: 'demo_preview' });
-    showNotice(
-      `Signed in as demo verified seller (${demo.firstName} ${demo.surname}).`,
-      'success'
-    );
-    return demo;
-  }, [accounts, showNotice]);
 
   const activateAndRegisterSeller = useCallback(async (): Promise<{
     success: boolean;
@@ -778,13 +677,16 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       businessDescription: draft.businessDescription.trim(),
       isActivated: true,
       adminApproved: false,
+      approvalStatus: 'pending',
       isBanned: false,
+      isRefunded: false,
       bannedAt: null,
       activatedAt: new Date().toISOString(),
       guaranteePeriodDays: 30,
       guaranteeTargetMin: 5,
       guaranteeTargetMax: 10,
       guaranteeSalesCompleted: 0,
+      salesCount: 0,
       referralCode: generateReferralCode(cleanFirst),
       referralBalance: 0,
       profilePhoto: null,
@@ -1163,7 +1065,6 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
         resetDraft,
         isEmailRegistered,
         loginSeller,
-        loginDemoSeller,
         activateAndRegisterSeller,
         logoutSeller,
         addAffiliateLink,

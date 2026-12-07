@@ -461,7 +461,7 @@ export const LandingPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#DADCE0] bg-white hover:border-[#1A73E8] hover:text-[#1A73E8] text-[#5F6368] text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Lock className="w-3 h-3" />
-              <span>Admin Portal</span>
+              <span>Admin</span>
             </button>
           </div>
         </div>

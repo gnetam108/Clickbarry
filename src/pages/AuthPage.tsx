@@ -8,22 +8,17 @@ import {
   LogIn,
   UserPlus,
   ShieldCheck,
-  Sparkles,
   Loader2,
 } from 'lucide-react';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
-import {
-  DEMO_SELLER_EMAIL,
-  DEMO_SELLER_PASSWORD,
-  useSellerPlatform,
-} from '../context/SellerPlatformContext';
+import { useSellerPlatform } from '../context/SellerPlatformContext';
 
 export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
   initialView = 'choose',
 }) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { currentSeller, loginSeller, loginDemoSeller } = useSellerPlatform();
+  const { currentSeller, loginSeller } = useSellerPlatform();
 
   const queryMode = searchParams.get('mode');
   const [view, setView] = useState<'choose' | 'login'>(
@@ -55,11 +50,6 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleDemoLogin = () => {
-    loginDemoSeller();
-    navigate('/dashboard', { replace: true });
   };
 
   return (
@@ -163,17 +153,6 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
                 </div>
                 <ArrowRight className="w-4 h-4 text-[#5F6368] group-hover:text-[#1A73E8] shrink-0" />
               </button>
-
-              <div className="pt-2 border-t border-[#E8EAED] text-center">
-                <button
-                  type="button"
-                  onClick={handleDemoLogin}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1A73E8] hover:underline cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Quick Preview: Sign in with Demo Seller Account</span>
-                </button>
-              </div>
             </div>
           ) : (
             <form onSubmit={handleLoginSubmit} className="space-y-4" noValidate>
@@ -246,25 +225,6 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
                   </>
                 )}
               </button>
-
-              {/* Demo Credentials Helper */}
-              <div className="rounded-xl bg-[#F8F9FA] border border-[#E8EAED] p-3.5 flex items-center justify-between gap-3">
-                <div className="text-[11px] text-[#5F6368] leading-snug">
-                  <span className="font-semibold text-[#202124] block">Demo Verified Seller</span>
-                  <span>{DEMO_SELLER_EMAIL} • {DEMO_SELLER_PASSWORD}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail(DEMO_SELLER_EMAIL);
-                    setPassword(DEMO_SELLER_PASSWORD);
-                    setError('');
-                  }}
-                  className="px-2.5 py-1.5 rounded-md border border-[#DADCE0] bg-white hover:bg-[#F1F3F4] text-xs font-medium text-[#1A73E8] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Fill Credentials
-                </button>
-              </div>
 
               <div className="pt-2 border-t border-[#E8EAED] flex items-center justify-between text-xs">
                 <button

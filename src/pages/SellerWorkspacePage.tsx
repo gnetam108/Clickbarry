@@ -204,7 +204,8 @@ export const SellerWorkspacePage: React.FC = () => {
   }
 
   const totalClicks = currentSeller.affiliateLinks.reduce((sum, item) => sum + item.clicks, 0);
-  const guaranteeCompleted = currentSeller.guaranteeSalesCompleted;
+  const guaranteeCompleted =
+    currentSeller.salesCount ?? currentSeller.guaranteeSalesCompleted ?? 0;
   const guaranteeTargetMin = currentSeller.guaranteeTargetMin || 5;
   const guaranteePct = Math.min(100, Math.round((guaranteeCompleted / guaranteeTargetMin) * 100));
   const remainingDays = getRemainingGuaranteeDays();
