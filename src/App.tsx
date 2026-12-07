@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
 import {
   SellerPlatformProvider,
@@ -14,6 +14,7 @@ import { LandingPage } from './pages/LandingPage';
 import { AuthPage } from './pages/AuthPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SellerWorkspacePage } from './pages/SellerWorkspacePage';
+import { AdminPanelPage } from './pages/AdminPanelPage';
 
 const RequireVerifiedSeller: React.FC<{ children: React.ReactElement }> = ({
   children,
@@ -39,6 +40,9 @@ const RequireVerifiedSeller: React.FC<{ children: React.ReactElement }> = ({
 
 function ClickbarryShell() {
   const { notice, dismissNotice } = useSellerPlatform();
+  const location = useLocation();
+  const isAdminQuery =
+    new URLSearchParams(location.search).get('page')?.toLowerCase() === 'admin';
 
   return (
     <div className="min-h-screen bg-white text-[#202124] relative">
@@ -72,30 +76,35 @@ function ClickbarryShell() {
         </div>
       )}
 
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/auth" element={<AuthPage initialView="choose" />} />
-        <Route path="/login" element={<AuthPage initialView="login" />} />
-        <Route path="/register" element={<RegisterPage />} />
-        <Route path="/signup" element={<RegisterPage />} />
-        <Route
-          path="/dashboard"
-          element={
-            <RequireVerifiedSeller>
-              <SellerWorkspacePage />
-            </RequireVerifiedSeller>
-          }
-        />
-        <Route
-          path="/seller/dashboard"
-          element={
-            <RequireVerifiedSeller>
-              <SellerWorkspacePage />
-            </RequireVerifiedSeller>
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      {isAdminQuery ? (
+        <AdminPanelPage />
+      ) : (
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/auth" element={<AuthPage initialView="choose" />} />
+          <Route path="/login" element={<AuthPage initialView="login" />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/signup" element={<RegisterPage />} />
+          <Route path="/admin" element={<AdminPanelPage />} />
+          <Route
+            path="/dashboard"
+            element={
+              <RequireVerifiedSeller>
+                <SellerWorkspacePage />
+              </RequireVerifiedSeller>
+            }
+          />
+          <Route
+            path="/seller/dashboard"
+            element={
+              <RequireVerifiedSeller>
+                <SellerWorkspacePage />
+              </RequireVerifiedSeller>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      )}
     </div>
   );
 }

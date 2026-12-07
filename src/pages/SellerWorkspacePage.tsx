@@ -173,6 +173,36 @@ export const SellerWorkspacePage: React.FC = () => {
     return null;
   }
 
+  if (currentSeller.isBanned) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-2xl border border-[#FAD2CF] p-7 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-[#FCE8E6] text-[#D93025] flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="font-display text-xl font-bold text-[#202124]">
+              Seller Account Suspended
+            </h1>
+            <p className="text-sm text-[#5F6368] leading-relaxed">
+              Your Clickbarry Seller account ({currentSeller.email}) has been banned for violating platform or content policies. Access to affiliate links and payouts is disabled.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await logoutSeller();
+              navigate('/', { replace: true });
+            }}
+            className="w-full h-11 rounded-lg bg-[#D93025] hover:bg-[#B3261E] text-white text-sm font-semibold cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const totalClicks = currentSeller.affiliateLinks.reduce((sum, item) => sum + item.clicks, 0);
   const guaranteeCompleted = currentSeller.guaranteeSalesCompleted;
   const guaranteeTargetMin = currentSeller.guaranteeTargetMin || 5;

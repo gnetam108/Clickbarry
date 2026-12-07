@@ -113,6 +113,9 @@ function createSeedDemoSeller(): SellerAccount {
     businessDescription:
       'Curating verified SaaS tools, cloud productivity suites, and creator hardware deals for Indian startups and freelancers.',
     isActivated: true,
+    adminApproved: true,
+    isBanned: false,
+    bannedAt: null,
     activatedAt: activatedDate,
     guaranteePeriodDays: 30,
     guaranteeTargetMin: 5,
@@ -194,6 +197,9 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     primaryCategory: account.primaryCategory,
     businessDescription: account.businessDescription,
     isActivated: account.isActivated,
+    adminApproved: account.adminApproved ?? false,
+    isBanned: account.isBanned ?? false,
+    bannedAt: account.bannedAt ?? null,
     activatedAt: account.activatedAt,
     guaranteePeriodDays: account.guaranteePeriodDays,
     guaranteeTargetMin: account.guaranteeTargetMin,
@@ -227,6 +233,9 @@ function buildFallbackSellerFromFirebaseUser(
     primaryCategory: cached?.primaryCategory || 'Tech & Electronics',
     businessDescription: cached?.businessDescription || '',
     isActivated: cached?.isActivated ?? true,
+    adminApproved: cached?.adminApproved ?? false,
+    isBanned: cached?.isBanned ?? false,
+    bannedAt: cached?.bannedAt ?? null,
     activatedAt: cached?.activatedAt || new Date().toISOString(),
     guaranteePeriodDays: cached?.guaranteePeriodDays ?? 30,
     guaranteeTargetMin: cached?.guaranteeTargetMin ?? 5,
@@ -768,6 +777,9 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       primaryCategory: draft.primaryCategory as SellerCategory,
       businessDescription: draft.businessDescription.trim(),
       isActivated: true,
+      adminApproved: false,
+      isBanned: false,
+      bannedAt: null,
       activatedAt: new Date().toISOString(),
       guaranteePeriodDays: 30,
       guaranteeTargetMin: 5,
@@ -1013,6 +1025,14 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
             OperationType.CREATE,
             `sellers/${uid}/withdrawals/${withdrawalRecord.id}`
           )
+      );
+      setDoc(doc(db, 'withdrawals', withdrawalRecord.id), {
+        ...withdrawalRecord,
+        sellerId: uid,
+        sellerName: `${currentSeller.firstName} ${currentSeller.surname}`.trim(),
+        sellerEmail: currentSeller.email,
+      }).catch((err) =>
+        logFirestoreIssue(err, OperationType.CREATE, `withdrawals/${withdrawalRecord.id}`)
       );
       updateDoc(doc(db, 'sellers', uid), {
         referralBalance: 0,
