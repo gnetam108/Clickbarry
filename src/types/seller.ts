@@ -67,6 +67,7 @@ export interface SellerAccount {
   primaryCategory: SellerCategory;
   businessDescription: string;
   isActivated: boolean;
+  status?: 'under_review' | 'approved' | 'banned' | 'refunded';
   adminApproved?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'banned' | 'refunded';
   approvalDate?: string | null;

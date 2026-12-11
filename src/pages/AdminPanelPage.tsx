@@ -120,12 +120,16 @@ export const AdminPanelPage: React.FC = () => {
         const data = docSnap.data() as Partial<AdminSellerRecord> & Record<string, unknown>;
         const sales = Number(data.salesCount ?? data.guaranteeSalesCompleted ?? 0);
         const walletVal = Number(data.walletBalance ?? data.referralBalance ?? 0);
-        const isApproved = Boolean(data.adminApproved || data.approvalStatus === 'approved');
-        const isBanned = Boolean(data.isBanned || data.approvalStatus === 'banned');
-        const isRefunded = Boolean(data.isRefunded || data.approvalStatus === 'refunded');
+        const isBanned = Boolean(data.isBanned || data.status === 'banned' || data.approvalStatus === 'banned');
+        const isRefunded = Boolean(data.isRefunded || data.status === 'refunded' || data.approvalStatus === 'refunded');
+        const isApproved =
+          !isBanned &&
+          !isRefunded &&
+          (data.status === 'approved' ||
+            (!data.status && Boolean(data.adminApproved || data.approvalStatus === 'approved')));
         const normalizedActivatedAt = normalizeTimestamp(data.activatedAt);
         const normalizedApprovalDate =
-          normalizeTimestamp(data.approvalDate) || normalizeTimestamp(data.approvedAt);
+          normalizeTimestamp(data.approvedAt) || normalizeTimestamp(data.approvalDate);
 
         return {
           id: docSnap.id,
@@ -139,10 +143,22 @@ export const AdminPanelPage: React.FC = () => {
           primaryCategory: data.primaryCategory || 'Tech & Electronics',
           businessDescription: data.businessDescription || '',
           isActivated: Boolean(data.isActivated),
+          status: isBanned
+            ? 'banned'
+            : isRefunded
+            ? 'refunded'
+            : isApproved
+            ? 'approved'
+            : 'under_review',
           adminApproved: isApproved,
           approvalStatus:
-            data.approvalStatus ||
-            (isBanned ? 'banned' : isRefunded ? 'refunded' : isApproved ? 'approved' : 'pending'),
+            isBanned
+              ? 'banned'
+              : isRefunded
+              ? 'refunded'
+              : isApproved
+              ? 'approved'
+              : 'pending',
           isBanned,
           isRefunded,
           bannedAt: normalizeTimestamp(data.bannedAt),
@@ -320,6 +336,8 @@ export const AdminPanelPage: React.FC = () => {
 
     try {
       await updateDoc(doc(db, 'sellers', seller.id), {
+        status: 'approved',
+        approvedAt: serverTimestamp(),
         approvalStatus: 'approved',
         approvalDate: serverTimestamp(),
         isActivated: true,
@@ -328,7 +346,6 @@ export const AdminPanelPage: React.FC = () => {
         isRefunded: false,
         bannedAt: null,
         activatedAt: seller.activatedAt || now,
-        approvedAt: now,
       });
 
       setSellers((prev) =>
@@ -336,6 +353,7 @@ export const AdminPanelPage: React.FC = () => {
           item.id === seller.id
             ? {
                 ...item,
+                status: 'approved',
                 approvalStatus: 'approved',
                 isActivated: true,
                 adminApproved: true,
@@ -404,6 +422,7 @@ export const AdminPanelPage: React.FC = () => {
       await updateDoc(doc(db, 'sellers', seller.id), {
         isBanned: nextBannedState,
         isActivated: nextBannedState ? false : true,
+        status: nextBannedState ? 'banned' : seller.adminApproved ? 'approved' : 'under_review',
         approvalStatus: nextBannedState ? 'banned' : seller.adminApproved ? 'approved' : 'pending',
         bannedAt: nextBannedState ? now : null,
       });
@@ -415,6 +434,11 @@ export const AdminPanelPage: React.FC = () => {
                 ...item,
                 isBanned: nextBannedState,
                 isActivated: nextBannedState ? false : true,
+                status: nextBannedState
+                  ? 'banned'
+                  : item.adminApproved
+                  ? 'approved'
+                  : 'under_review',
                 approvalStatus: nextBannedState
                   ? 'banned'
                   : item.adminApproved
@@ -451,6 +475,7 @@ export const AdminPanelPage: React.FC = () => {
         isRefunded: true,
         refundStatus: 'refunded',
         refundedAt: serverTimestamp(),
+        status: 'refunded',
         approvalStatus: 'refunded',
         isActivated: false,
       });
@@ -461,6 +486,7 @@ export const AdminPanelPage: React.FC = () => {
             ? {
                 ...item,
                 isRefunded: true,
+                status: 'refunded',
                 approvalStatus: 'refunded',
                 isActivated: false,
               }
@@ -586,13 +612,13 @@ export const AdminPanelPage: React.FC = () => {
       if (sellerFilter === 'refunded' && !s.isRefunded) return false;
       if (
         sellerFilter === 'approved' &&
-        (s.approvalStatus !== 'approved' || s.isBanned || s.isRefunded)
+        (s.status !== 'approved' || s.isBanned || s.isRefunded)
       ) {
         return false;
       }
       if (
         sellerFilter === 'pending' &&
-        (s.approvalStatus === 'approved' || s.isBanned || s.isRefunded)
+        (s.status === 'approved' || s.isBanned || s.isRefunded)
       ) {
         return false;
       }
@@ -630,7 +656,7 @@ export const AdminPanelPage: React.FC = () => {
   const stats = useMemo(() => {
     const totalSellers = sellers.length;
     const approvedCount = sellers.filter(
-      (s) => (s.adminApproved || s.approvalStatus === 'approved') && !s.isBanned && !s.isRefunded
+      (s) => s.status === 'approved' && !s.isBanned && !s.isRefunded
     ).length;
     const bannedCount = sellers.filter((s) => s.isBanned).length;
     const totalSalesTracked = sellers.reduce(
@@ -967,8 +993,7 @@ export const AdminPanelPage: React.FC = () => {
                       const isIncrementing = busyActionId === `sale_${seller.id}`;
                       const isBanning = busyActionId === `ban_${seller.id}`;
                       const isRefunding = busyActionId === `refund_${seller.id}`;
-                      const isApproved =
-                        seller.approvalStatus === 'approved' || Boolean(seller.adminApproved);
+                      const isApproved = seller.status === 'approved';
                       const salesValue = seller.salesCount ?? seller.guaranteeSalesCompleted ?? 0;
 
                       const statusText = seller.isBanned
@@ -978,7 +1003,7 @@ export const AdminPanelPage: React.FC = () => {
                         : isApproved
                         ? 'Approved'
                         : seller.isActivated
-                        ? 'Activated · Pending Approval'
+                        ? 'Under Review'
                         : 'Pending Activation';
 
                       const statusColorClass = seller.isBanned

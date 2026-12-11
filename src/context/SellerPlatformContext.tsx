@@ -151,6 +151,7 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     primaryCategory: account.primaryCategory,
     businessDescription: account.businessDescription,
     isActivated: account.isActivated,
+    status: account.status ?? 'under_review',
     adminApproved: account.adminApproved ?? false,
     approvalStatus: account.approvalStatus ?? 'pending',
     approvalDate: account.approvalDate ?? null,
@@ -195,6 +196,7 @@ function buildFallbackSellerFromFirebaseUser(
     primaryCategory: cached?.primaryCategory || 'Tech & Electronics',
     businessDescription: cached?.businessDescription || '',
     isActivated: cached?.isActivated ?? true,
+    status: cached?.status ?? 'under_review',
     adminApproved: cached?.adminApproved ?? false,
     approvalStatus: cached?.approvalStatus ?? 'pending',
     approvalDate: cached?.approvalDate ?? null,
@@ -239,12 +241,24 @@ function mergeFirestoreSellerData(
   const data = rawData as Partial<SellerAccount> & Record<string, unknown>;
   const syncedSales = Number(data.salesCount ?? data.guaranteeSalesCompleted ?? base.salesCount ?? 0);
   const syncedBalance = Number(data.walletBalance ?? data.referralBalance ?? base.walletBalance ?? base.referralBalance ?? 0);
-  const isBanned = Boolean(data.isBanned || data.approvalStatus === 'banned');
-  const isRefunded = Boolean(data.isRefunded || data.approvalStatus === 'refunded');
-  const isApproved = Boolean(data.adminApproved || data.approvalStatus === 'approved');
+  const isBanned = Boolean(data.isBanned || data.status === 'banned' || data.approvalStatus === 'banned');
+  const isRefunded = Boolean(data.isRefunded || data.status === 'refunded' || data.approvalStatus === 'refunded');
+  const isApproved =
+    !isBanned &&
+    !isRefunded &&
+    (data.status === 'approved' ||
+      (!data.status && Boolean(data.adminApproved || data.approvalStatus === 'approved')));
+  const resolvedStatus: SellerAccount['status'] = isBanned
+    ? 'banned'
+    : isRefunded
+    ? 'refunded'
+    : isApproved
+    ? 'approved'
+    : 'under_review';
   const resolvedApprovalDate =
-    normalizeTimestampToIso(data.approvalDate) ||
     normalizeTimestampToIso(data.approvedAt) ||
+    normalizeTimestampToIso(data.approvalDate) ||
+    base.approvedAt ||
     base.approvalDate ||
     null;
   const resolvedApprovedAt =
@@ -260,6 +274,7 @@ function mergeFirestoreSellerData(
     password: '',
     email: (String(data.email || '') || base.email || '').toLowerCase(),
     activatedAt: normalizeTimestampToIso(data.activatedAt) || base.activatedAt,
+    status: resolvedStatus,
     approvalDate: resolvedApprovalDate,
     approvedAt: resolvedApprovedAt,
     guaranteeSalesCompleted: syncedSales,
@@ -274,14 +289,13 @@ function mergeFirestoreSellerData(
     isRefunded,
     adminApproved: isApproved,
     approvalStatus:
-      data.approvalStatus ||
-      (isBanned
+      resolvedStatus === 'banned'
         ? 'banned'
-        : isRefunded
+        : resolvedStatus === 'refunded'
         ? 'refunded'
-        : isApproved
+        : resolvedStatus === 'approved'
         ? 'approved'
-        : 'pending'),
+        : 'pending',
     socialLinks: {
       instagram: data.socialLinks?.instagram || '',
       youtube: data.socialLinks?.youtube || '',
@@ -871,6 +885,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       primaryCategory: draft.primaryCategory as SellerCategory,
       businessDescription: draft.businessDescription.trim(),
       isActivated: true,
+      status: 'under_review',
       adminApproved: false,
       approvalStatus: 'pending',
       approvalDate: null,
@@ -990,8 +1005,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       url: string;
       category: SellerCategory;
     }): { success: boolean; error?: string; link?: AffiliateLinkItem } => {
-      const isApproved =
-        currentSeller?.approvalStatus === 'approved' || Boolean(currentSeller?.adminApproved);
+      const isApproved = currentSeller?.status === 'approved';
       if (!currentSeller || !isApproved) {
         return {
           success: false,
@@ -1273,12 +1287,9 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
   );
 
   const getRemainingGuaranteeDays = useCallback((): number => {
-    if (!currentSeller) return 30;
-    const isApproved =
-      currentSeller.approvalStatus === 'approved' || Boolean(currentSeller.adminApproved);
-    if (!isApproved) return 30;
+    if (!currentSeller || currentSeller.status !== 'approved') return 30;
     const startDate =
-      currentSeller.approvalDate || currentSeller.approvedAt || currentSeller.activatedAt;
+      currentSeller.approvedAt || currentSeller.approvalDate || currentSeller.activatedAt;
     if (!startDate) return 30;
     const elapsedMs = Date.now() - new Date(startDate).getTime();
     const elapsedDays = Math.floor(elapsedMs / (1000 * 60 * 60 * 24));

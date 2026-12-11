@@ -17,6 +17,7 @@ import {
   Trash2,
   Plus,
   Clock,
+  Lock,
   Upload,
   Menu,
   X,
@@ -202,8 +203,7 @@ export const SellerWorkspacePage: React.FC = () => {
     );
   }
 
-  const isSellerApproved =
-    currentSeller.approvalStatus === 'approved' || Boolean(currentSeller.adminApproved);
+  const isSellerApproved = currentSeller.status === 'approved';
   const totalClicks = currentSeller.affiliateLinks.reduce((sum, item) => sum + item.clicks, 0);
   const guaranteeCompleted =
     currentSeller.salesCount ?? currentSeller.guaranteeSalesCompleted ?? 0;
@@ -229,6 +229,12 @@ export const SellerWorkspacePage: React.FC = () => {
 
   const handlePublishLink = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSellerApproved) {
+      setLinkFormError(
+        'Your account is currently Under Review. Once approved by the admin, you can publish affiliate links.'
+      );
+      return;
+    }
     setLinkFormError('');
     const result = addAffiliateLink({
       title: newTitle,
@@ -388,68 +394,57 @@ export const SellerWorkspacePage: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const renderAddLinkCard = () => {
-    if (!isSellerApproved) {
-      return (
-        <section className="rounded-xl bg-white border border-[#DADCE0] p-6 sm:p-7 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-            <div className="w-12 h-12 rounded-xl bg-[#FEF7E0] border border-[#FDE293] text-[#B06000] flex items-center justify-center shrink-0">
-              <Clock className="w-6 h-6" />
-            </div>
-            <div className="space-y-2 flex-1">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FEF7E0] border border-[#FDE293] text-[11px] font-semibold uppercase tracking-wider text-[#B06000]">
-                <span>Account Under Review</span>
-              </div>
-              <h2 className="font-display text-xl font-bold text-[#202124]">
-                Your Seller Account is Under Review
-              </h2>
-              <p className="text-sm text-[#5F6368] leading-relaxed">
-                Thank you for completing your ₹999 lifetime activation. Under Clickbarry Terms &amp; Conditions, our compliance team manually verifies every seller profile within 7 to 14 days. You cannot list affiliate links until your account is approved by the Admin.
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-[#E8F0FE] border border-[#D2E3FC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-white border border-[#D2E3FC] text-[#1A73E8] flex items-center justify-center shrink-0 mt-0.5">
-                <Gift className="w-4 h-4" />
-              </div>
-              <p className="text-xs sm:text-sm font-medium text-[#202124] leading-relaxed">
-                <span className="font-bold text-[#1A73E8]">Good News:</span> While your account is under review, you can still use the Referral Program tab to refer other sellers and earn ₹100 instant commission per successful referral!
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => switchSection('referrals')}
-              className="h-10 px-4 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Gift className="w-4 h-4" />
-              <span>Open Referral Program</span>
-            </button>
-          </div>
-        </section>
-      );
-    }
-
-    return (
-      <section className="rounded-xl bg-white border border-[#DADCE0] p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E8EAED]">
-          <div>
+  const renderAddLinkCard = () => (
+    <section className="rounded-xl bg-white border border-[#DADCE0] p-5 sm:p-6 space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E8EAED]">
+        <div>
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="font-display text-base sm:text-lg font-bold text-[#202124]">
               Add New Affiliate Link
             </h2>
-            <p className="text-xs text-[#5F6368] mt-0.5">
-              Publish compliant affiliate products for your 1st-Month Sales Guarantee window.
+            {!isSellerApproved && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#FEF7E0] border border-[#FDE293] text-[11px] font-semibold text-[#B06000]">
+                <Lock className="w-3 h-3" />
+                <span>Locked Until Admin Approval</span>
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#5F6368] mt-0.5">
+            {isSellerApproved
+              ? 'Publish compliant affiliate products for your 1st-Month Sales Guarantee window.'
+              : 'Link publishing is disabled while our compliance team reviews your seller profile (7 to 14 days).'}
+          </p>
+        </div>
+        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF7E0] border border-[#F29900]/45 text-[#B06000] text-xs font-semibold shrink-0">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span>No adult/sexual products allowed</span>
+        </div>
+      </div>
+
+      {!isSellerApproved && (
+        <div className="rounded-xl bg-[#E8F0FE] border border-[#D2E3FC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-lg bg-white border border-[#D2E3FC] text-[#1A73E8] flex items-center justify-center shrink-0 mt-0.5">
+              <Gift className="w-4 h-4" />
+            </div>
+            <p className="text-xs font-medium text-[#202124] leading-relaxed">
+              <span className="font-bold text-[#1A73E8]">Good News:</span> While your account is under review, you can still use the Referral Program tab to refer other sellers and earn ₹100 instant commission per successful referral!
             </p>
           </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF7E0] border border-[#F29900]/45 text-[#B06000] text-xs font-semibold shrink-0">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>No adult/sexual products allowed</span>
-          </div>
-        </div>
 
-        <form onSubmit={handlePublishLink} className="mt-4 space-y-4" noValidate>
+          <button
+            type="button"
+            onClick={() => switchSection('referrals')}
+            className="h-9 px-3.5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Gift className="w-3.5 h-3.5" />
+            <span>Open Referral Program</span>
+          </button>
+        </div>
+      )}
+
+      <form onSubmit={handlePublishLink} className="space-y-4" noValidate>
+        <fieldset disabled={!isSellerApproved} className={!isSellerApproved ? 'opacity-60' : ''}>
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
             <div className="md:col-span-4">
               <label
@@ -461,13 +456,18 @@ export const SellerWorkspacePage: React.FC = () => {
               <input
                 id="new-link-title"
                 type="text"
+                disabled={!isSellerApproved}
                 value={newTitle}
                 onChange={(e) => {
                   setNewTitle(e.target.value);
                   if (linkFormError) setLinkFormError('');
                 }}
-                placeholder="e.g. Sony WH-1000XM5 Headphones"
-                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
+                placeholder={
+                  isSellerApproved
+                    ? 'e.g. Sony WH-1000XM5 Headphones'
+                    : 'Unlocks after admin approval'
+                }
+                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white disabled:bg-[#F8F9FA] disabled:cursor-not-allowed text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
               />
             </div>
 
@@ -481,13 +481,18 @@ export const SellerWorkspacePage: React.FC = () => {
               <input
                 id="new-link-url"
                 type="url"
+                disabled={!isSellerApproved}
                 value={newUrl}
                 onChange={(e) => {
                   setNewUrl(e.target.value);
                   if (linkFormError) setLinkFormError('');
                 }}
-                placeholder="https://partner.example.com/product?tag=seller"
-                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
+                placeholder={
+                  isSellerApproved
+                    ? 'https://partner.example.com/product?tag=seller'
+                    : 'Locked during compliance review'
+                }
+                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white disabled:bg-[#F8F9FA] disabled:cursor-not-allowed text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
               />
             </div>
 
@@ -500,9 +505,10 @@ export const SellerWorkspacePage: React.FC = () => {
               </label>
               <select
                 id="new-link-category"
+                disabled={!isSellerApproved}
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value as SellerCategory)}
-                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20 cursor-pointer"
+                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white disabled:bg-[#F8F9FA] disabled:cursor-not-allowed text-sm text-[#202124] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20 cursor-pointer"
               >
                 {SELLER_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -512,30 +518,37 @@ export const SellerWorkspacePage: React.FC = () => {
               </select>
             </div>
           </div>
+        </fieldset>
 
-          {linkFormError && (
-            <div className="rounded-lg bg-[#FCE8E6] border border-[#FAD2CF] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#D93025]">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{linkFormError}</span>
-            </div>
-          )}
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <p className="text-[11px] text-[#5F6368]">
-              Automated content screening verifies every link against Clickbarry&apos;s Strict Content Policy before publishing.
-            </p>
-            <button
-              type="submit"
-              className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Publish Link</span>
-            </button>
+        {linkFormError && (
+          <div className="rounded-lg bg-[#FCE8E6] border border-[#FAD2CF] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#D93025]">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{linkFormError}</span>
           </div>
-        </form>
-      </section>
-    );
-  };
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-[11px] text-[#5F6368]">
+            {isSellerApproved
+              ? "Automated content screening verifies every link against Clickbarry's Strict Content Policy before publishing."
+              : 'You cannot publish affiliate links until an administrator approves your seller profile.'}
+          </p>
+          <button
+            type="submit"
+            disabled={!isSellerApproved}
+            className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] disabled:bg-[#DADCE0] disabled:text-[#5F6368] disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+          >
+            {isSellerApproved ? (
+              <Plus className="w-4 h-4" />
+            ) : (
+              <Lock className="w-4 h-4" />
+            )}
+            <span>+ Publish Link</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  );
 
   const renderActiveLinksTable = (showCategoryDropdown: boolean) => (
     <section className="rounded-xl bg-white border border-[#DADCE0] overflow-hidden">
@@ -840,12 +853,12 @@ export const SellerWorkspacePage: React.FC = () => {
           {/* Seller Verification Indicator + Profile */}
           <div className="flex items-center gap-3 shrink-0">
             {isSellerApproved ? (
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E6F4EA] border border-[#CEEAD6] text-xs font-semibold text-[#137333] whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E6F4EA] border border-[#CEEAD6] text-xs font-semibold text-[#137333] whitespace-nowrap">
                 <BadgeCheck className="w-3.5 h-3.5" />
                 <span>Verified Seller</span>
               </span>
             ) : (
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FEF7E0] border border-[#FDE293] text-xs font-semibold text-[#B06000] whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FEF7E0] border border-[#FDE293] text-xs font-semibold text-[#B06000] whitespace-nowrap">
                 <Clock className="w-3.5 h-3.5" />
                 <span>Under Review</span>
               </span>
@@ -895,6 +908,31 @@ export const SellerWorkspacePage: React.FC = () => {
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto space-y-6">
+          {!isSellerApproved && (
+            <div
+              role="status"
+              className="rounded-xl bg-[#FEF7E0] border border-[#F29900]/50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-white/80 border border-[#FDE293] text-[#B06000] flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <p className="text-xs sm:text-sm font-medium text-[#202124] leading-snug">
+                  Your account is currently Under Review. Once approved by the admin, you can publish affiliate links and your 30-day sales guarantee period will begin.
+                </p>
+              </div>
+              {activeSection !== 'referrals' && (
+                <button
+                  type="button"
+                  onClick={() => switchSection('referrals')}
+                  className="text-xs font-semibold text-[#1A73E8] hover:underline whitespace-nowrap shrink-0 self-end sm:self-center cursor-pointer"
+                >
+                  Earn via Referrals →
+                </button>
+              )}
+            </div>
+          )}
+
           {activeSection === 'dashboard' && (
             <>
               {/* 3 Top KPI Cards */}
@@ -944,7 +982,7 @@ export const SellerWorkspacePage: React.FC = () => {
                         </span>
                       ) : (
                         <span className="text-xs font-semibold text-[#B06000] bg-[#FEF7E0] px-2 py-0.5 rounded-md whitespace-nowrap">
-                          Starts on Approval
+                          Starts after approval
                         </span>
                       )}
                     </div>
@@ -955,9 +993,7 @@ export const SellerWorkspacePage: React.FC = () => {
                       />
                     </div>
                     <p className="text-[11px] text-[#5F6368]">
-                      {isSellerApproved
-                        ? 'Target: 5–10 sales in 30 days or ₹999 auto refund'
-                        : '30-day countdown starts automatically after Admin approval'}
+                      Target: 5-10 sales in 30 days or ₹999 refund eligible
                     </p>
                   </div>
                 </div>
