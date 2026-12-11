@@ -16,7 +16,7 @@ import {
   Check,
   Trash2,
   Plus,
-  Sparkles,
+  Clock,
   Upload,
   Menu,
   X,
@@ -75,7 +75,6 @@ export const SellerWorkspacePage: React.FC = () => {
     addAffiliateLink,
     deleteAffiliateLink,
     recordLinkClick,
-    simulateReferralBonus,
     withdrawReferralFunds,
     uploadSellerPhoto,
     updateProfile,
@@ -203,6 +202,8 @@ export const SellerWorkspacePage: React.FC = () => {
     );
   }
 
+  const isSellerApproved =
+    currentSeller.approvalStatus === 'approved' || Boolean(currentSeller.adminApproved);
   const totalClicks = currentSeller.affiliateLinks.reduce((sum, item) => sum + item.clicks, 0);
   const guaranteeCompleted =
     currentSeller.salesCount ?? currentSeller.guaranteeSalesCompleted ?? 0;
@@ -210,7 +211,9 @@ export const SellerWorkspacePage: React.FC = () => {
   const guaranteePct = Math.min(100, Math.round((guaranteeCompleted / guaranteeTargetMin) * 100));
   const remainingDays = getRemainingGuaranteeDays();
 
-  const referralBalance = currentSeller.referralBalance;
+  const referralBalance = Number(
+    currentSeller.walletBalance ?? currentSeller.referralBalance ?? 0
+  );
   const minWithdraw = 500;
   const referralProgressPct = Math.min(100, Math.round((referralBalance / minWithdraw) * 100));
 
@@ -385,109 +388,154 @@ export const SellerWorkspacePage: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const renderAddLinkCard = () => (
-    <section className="rounded-xl bg-white border border-[#DADCE0] p-5 sm:p-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E8EAED]">
-        <div>
-          <h2 className="font-display text-base sm:text-lg font-bold text-[#202124]">
-            Add New Affiliate Link
-          </h2>
-          <p className="text-xs text-[#5F6368] mt-0.5">
-            Publish compliant affiliate products for your 1st-Month Sales Guarantee window.
-          </p>
-        </div>
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF7E0] border border-[#F29900]/45 text-[#B06000] text-xs font-semibold shrink-0">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          <span>No adult/sexual products allowed</span>
-        </div>
-      </div>
-
-      <form onSubmit={handlePublishLink} className="mt-4 space-y-4" noValidate>
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
-          <div className="md:col-span-4">
-            <label
-              htmlFor="new-link-title"
-              className="block text-xs font-semibold text-[#202124] mb-1.5"
-            >
-              Product Title
-            </label>
-            <input
-              id="new-link-title"
-              type="text"
-              value={newTitle}
-              onChange={(e) => {
-                setNewTitle(e.target.value);
-                if (linkFormError) setLinkFormError('');
-              }}
-              placeholder="e.g. Sony WH-1000XM5 Headphones"
-              className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
-            />
+  const renderAddLinkCard = () => {
+    if (!isSellerApproved) {
+      return (
+        <section className="rounded-xl bg-white border border-[#DADCE0] p-6 sm:p-7 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+            <div className="w-12 h-12 rounded-xl bg-[#FEF7E0] border border-[#FDE293] text-[#B06000] flex items-center justify-center shrink-0">
+              <Clock className="w-6 h-6" />
+            </div>
+            <div className="space-y-2 flex-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FEF7E0] border border-[#FDE293] text-[11px] font-semibold uppercase tracking-wider text-[#B06000]">
+                <span>Account Under Review</span>
+              </div>
+              <h2 className="font-display text-xl font-bold text-[#202124]">
+                Your Seller Account is Under Review
+              </h2>
+              <p className="text-sm text-[#5F6368] leading-relaxed">
+                Thank you for completing your ₹999 lifetime activation. Under Clickbarry Terms &amp; Conditions, our compliance team manually verifies every seller profile within 7 to 14 days. You cannot list affiliate links until your account is approved by the Admin.
+              </p>
+            </div>
           </div>
 
-          <div className="md:col-span-5">
-            <label
-              htmlFor="new-link-url"
-              className="block text-xs font-semibold text-[#202124] mb-1.5"
-            >
-              Affiliate URL
-            </label>
-            <input
-              id="new-link-url"
-              type="url"
-              value={newUrl}
-              onChange={(e) => {
-                setNewUrl(e.target.value);
-                if (linkFormError) setLinkFormError('');
-              }}
-              placeholder="https://partner.example.com/product?tag=seller"
-              className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
-            />
-          </div>
+          <div className="rounded-xl bg-[#E8F0FE] border border-[#D2E3FC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-white border border-[#D2E3FC] text-[#1A73E8] flex items-center justify-center shrink-0 mt-0.5">
+                <Gift className="w-4 h-4" />
+              </div>
+              <p className="text-xs sm:text-sm font-medium text-[#202124] leading-relaxed">
+                <span className="font-bold text-[#1A73E8]">Good News:</span> While your account is under review, you can still use the Referral Program tab to refer other sellers and earn ₹100 instant commission per successful referral!
+              </p>
+            </div>
 
-          <div className="md:col-span-3">
-            <label
-              htmlFor="new-link-category"
-              className="block text-xs font-semibold text-[#202124] mb-1.5"
+            <button
+              type="button"
+              onClick={() => switchSection('referrals')}
+              className="h-10 px-4 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Category
-            </label>
-            <select
-              id="new-link-category"
-              value={newCategory}
-              onChange={(e) => setNewCategory(e.target.value as SellerCategory)}
-              className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20 cursor-pointer"
-            >
-              {SELLER_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
+              <Gift className="w-4 h-4" />
+              <span>Open Referral Program</span>
+            </button>
+          </div>
+        </section>
+      );
+    }
+
+    return (
+      <section className="rounded-xl bg-white border border-[#DADCE0] p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E8EAED]">
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-bold text-[#202124]">
+              Add New Affiliate Link
+            </h2>
+            <p className="text-xs text-[#5F6368] mt-0.5">
+              Publish compliant affiliate products for your 1st-Month Sales Guarantee window.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF7E0] border border-[#F29900]/45 text-[#B06000] text-xs font-semibold shrink-0">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>No adult/sexual products allowed</span>
           </div>
         </div>
 
-        {linkFormError && (
-          <div className="rounded-lg bg-[#FCE8E6] border border-[#FAD2CF] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#D93025]">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{linkFormError}</span>
-          </div>
-        )}
+        <form onSubmit={handlePublishLink} className="mt-4 space-y-4" noValidate>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+            <div className="md:col-span-4">
+              <label
+                htmlFor="new-link-title"
+                className="block text-xs font-semibold text-[#202124] mb-1.5"
+              >
+                Product Title
+              </label>
+              <input
+                id="new-link-title"
+                type="text"
+                value={newTitle}
+                onChange={(e) => {
+                  setNewTitle(e.target.value);
+                  if (linkFormError) setLinkFormError('');
+                }}
+                placeholder="e.g. Sony WH-1000XM5 Headphones"
+                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
+              />
+            </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p className="text-[11px] text-[#5F6368]">
-            Automated content screening verifies every link against Clickbarry&apos;s Strict Content Policy before publishing.
-          </p>
-          <button
-            type="submit"
-            className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Publish Link</span>
-          </button>
-        </div>
-      </form>
-    </section>
-  );
+            <div className="md:col-span-5">
+              <label
+                htmlFor="new-link-url"
+                className="block text-xs font-semibold text-[#202124] mb-1.5"
+              >
+                Affiliate URL
+              </label>
+              <input
+                id="new-link-url"
+                type="url"
+                value={newUrl}
+                onChange={(e) => {
+                  setNewUrl(e.target.value);
+                  if (linkFormError) setLinkFormError('');
+                }}
+                placeholder="https://partner.example.com/product?tag=seller"
+                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <label
+                htmlFor="new-link-category"
+                className="block text-xs font-semibold text-[#202124] mb-1.5"
+              >
+                Category
+              </label>
+              <select
+                id="new-link-category"
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value as SellerCategory)}
+                className="w-full h-10 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20 cursor-pointer"
+              >
+                {SELLER_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {linkFormError && (
+            <div className="rounded-lg bg-[#FCE8E6] border border-[#FAD2CF] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#D93025]">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{linkFormError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-[11px] text-[#5F6368]">
+              Automated content screening verifies every link against Clickbarry&apos;s Strict Content Policy before publishing.
+            </p>
+            <button
+              type="submit"
+              className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Publish Link</span>
+            </button>
+          </div>
+        </form>
+      </section>
+    );
+  };
 
   const renderActiveLinksTable = (showCategoryDropdown: boolean) => (
     <section className="rounded-xl bg-white border border-[#DADCE0] overflow-hidden">
@@ -535,8 +583,10 @@ export const SellerWorkspacePage: React.FC = () => {
           </p>
           <p className="text-xs text-[#5F6368] max-w-md mx-auto">
             {searchQuery.trim() || categoryFilter !== 'All'
-              ? 'Try clearing your search filter or adding a new legitimate affiliate link above.'
-              : 'Use the "Add New Affiliate Link" card above to publish your first compliant product link.'}
+              ? 'Try clearing your search filter or resetting categories.'
+              : isSellerApproved
+              ? 'Use the "Add New Affiliate Link" card above to publish your first compliant product link.'
+              : 'Link publishing unlocks automatically once our compliance team approves your seller account (7–14 days).'}
           </p>
           {(searchQuery.trim() || categoryFilter !== 'All') && (
             <button
@@ -787,12 +837,19 @@ export const SellerWorkspacePage: React.FC = () => {
             )}
           </div>
 
-          {/* Verified Seller Indicator + Profile */}
+          {/* Seller Verification Indicator + Profile */}
           <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E6F4EA] border border-[#CEEAD6] text-xs font-semibold text-[#137333] whitespace-nowrap">
-              <BadgeCheck className="w-3.5 h-3.5" />
-              <span>Verified Seller</span>
-            </span>
+            {isSellerApproved ? (
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E6F4EA] border border-[#CEEAD6] text-xs font-semibold text-[#137333] whitespace-nowrap">
+                <BadgeCheck className="w-3.5 h-3.5" />
+                <span>Verified Seller</span>
+              </span>
+            ) : (
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FEF7E0] border border-[#FDE293] text-xs font-semibold text-[#B06000] whitespace-nowrap">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Under Review</span>
+              </span>
+            )}
 
             <button
               type="button"
@@ -881,9 +938,15 @@ export const SellerWorkspacePage: React.FC = () => {
                       <p className="font-mono-tabular text-lg font-bold text-[#202124]">
                         {guaranteeCompleted} / {guaranteeTargetMin} Sales Completed
                       </p>
-                      <span className="font-mono-tabular text-xs font-semibold text-[#137333] bg-[#E6F4EA] px-2 py-0.5 rounded-md whitespace-nowrap">
-                        {remainingDays} Days Left
-                      </span>
+                      {isSellerApproved ? (
+                        <span className="font-mono-tabular text-xs font-semibold text-[#137333] bg-[#E6F4EA] px-2 py-0.5 rounded-md whitespace-nowrap">
+                          {remainingDays} Days Left
+                        </span>
+                      ) : (
+                        <span className="text-xs font-semibold text-[#B06000] bg-[#FEF7E0] px-2 py-0.5 rounded-md whitespace-nowrap">
+                          Starts on Approval
+                        </span>
+                      )}
                     </div>
                     <div className="w-full h-2 rounded-full bg-[#E8EAED] overflow-hidden">
                       <div
@@ -892,7 +955,9 @@ export const SellerWorkspacePage: React.FC = () => {
                       />
                     </div>
                     <p className="text-[11px] text-[#5F6368]">
-                      Target: 5–10 sales in 30 days or ₹999 auto refund
+                      {isSellerApproved
+                        ? 'Target: 5–10 sales in 30 days or ₹999 auto refund'
+                        : '30-day countdown starts automatically after Admin approval'}
                     </p>
                   </div>
                 </div>
@@ -1002,27 +1067,11 @@ export const SellerWorkspacePage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Demo Simulator Action */}
-                  <div className="rounded-xl bg-[#F8F9FA] border border-[#E8EAED] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-[#202124]">
-                        Test Referral Commission Flow
-                      </p>
-                      <p className="text-xs text-[#5F6368]">
-                        Simulate a referred seller completing their ₹999 activation to test instant ₹100 wallet credit and withdrawal unlocking.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWithdrawError('');
-                        simulateReferralBonus();
-                      }}
-                      className="h-10 px-4 rounded-lg border border-[#1A73E8] bg-white hover:bg-[#E8F0FE] text-[#1A73E8] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Simulate Referral (+₹100)</span>
-                    </button>
+                  <div className="rounded-xl bg-[#F8F9FA] border border-[#E8EAED] p-4 flex items-start gap-3">
+                    <ShieldCheck className="w-4 h-4 text-[#1E8E3E] shrink-0 mt-0.5" />
+                    <p className="text-xs text-[#5F6368] leading-relaxed">
+                      Every seller who opens your referral link is tracked automatically. As soon as they complete registration and ₹999 activation, <span className="font-semibold text-[#202124]">₹100 is credited</span> to your wallet in real time.
+                    </p>
                   </div>
                 </section>
 
@@ -1129,7 +1178,7 @@ export const SellerWorkspacePage: React.FC = () => {
                   </div>
                   {currentSeller.referralHistory.length === 0 ? (
                     <div className="p-8 text-center text-xs text-[#5F6368]">
-                      No referrals recorded yet. Share your link or use &ldquo;Simulate Referral (+₹100)&rdquo; above.
+                      No referrals recorded yet. Share your unique referral link above to start earning ₹100 per verified seller.
                     </div>
                   ) : (
                     <div className="divide-y divide-[#E8EAED]">
@@ -1143,6 +1192,7 @@ export const SellerWorkspacePage: React.FC = () => {
                               {refItem.referredSellerName}
                             </p>
                             <p className="text-xs text-[#5F6368]">
+                              Joined{' '}
                               {new Date(refItem.createdAt).toLocaleDateString('en-IN', {
                                 day: 'numeric',
                                 month: 'short',
@@ -1150,8 +1200,8 @@ export const SellerWorkspacePage: React.FC = () => {
                               })}
                             </p>
                           </div>
-                          <span className="font-mono-tabular font-bold text-[#1E8E3E]">
-                            +₹{refItem.amount}
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#E6F4EA] border border-[#CEEAD6] font-mono-tabular text-xs font-bold text-[#137333]">
+                            ₹{refItem.amount} {refItem.status}
                           </span>
                         </div>
                       ))}

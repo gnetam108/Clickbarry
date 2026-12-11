@@ -69,6 +69,8 @@ export interface SellerAccount {
   isActivated: boolean;
   adminApproved?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'banned' | 'refunded';
+  approvalDate?: string | null;
+  approvedAt?: string | null;
   isBanned?: boolean;
   isRefunded?: boolean;
   bannedAt?: string | null;
@@ -79,7 +81,9 @@ export interface SellerAccount {
   guaranteeSalesCompleted: number;
   salesCount?: number;
   referralCode: string;
+  referredBy?: string | null;
   referralBalance: number;
+  walletBalance?: number;
   profilePhoto: string | null;
   socialLinks: SocialLinks;
   payoutSettings: PayoutSettings;

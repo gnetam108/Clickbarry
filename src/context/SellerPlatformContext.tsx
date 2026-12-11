@@ -15,9 +15,11 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   query,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
@@ -44,6 +46,48 @@ import { checkAffiliateContentPolicy, validateAffiliateUrl } from '../utils/cont
 const STORAGE_ACCOUNTS_KEY = 'clickbarry_seller_accounts_v1';
 const STORAGE_ACTIVE_ID_KEY = 'clickbarry_active_seller_id_v1';
 const STORAGE_DRAFT_KEY = 'clickbarry_registration_draft_v1';
+const STORAGE_REF_KEY = 'clickbarry_ref';
+
+function readSavedReferralCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (localStorage.getItem(STORAGE_REF_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function captureReferralFromLocation(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const refParam = params.get('ref')?.trim() || '';
+    if (refParam) {
+      localStorage.setItem(STORAGE_REF_KEY, refParam);
+      return refParam;
+    }
+  } catch {}
+  return readSavedReferralCode();
+}
+
+function normalizeTimestampToIso(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    try {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 const DEFAULT_DRAFT: RegistrationDraft = {
   step: 1,
@@ -95,6 +139,7 @@ function logFirestoreIssue(error: unknown, operationType: OperationType, path: s
 }
 
 function toFirestoreSellerProfile(account: SellerAccount) {
+  const walletValue = Number(account.walletBalance ?? account.referralBalance ?? 0);
   return {
     id: account.id,
     firstName: account.firstName,
@@ -108,6 +153,8 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     isActivated: account.isActivated,
     adminApproved: account.adminApproved ?? false,
     approvalStatus: account.approvalStatus ?? 'pending',
+    approvalDate: account.approvalDate ?? null,
+    approvedAt: account.approvedAt ?? null,
     isBanned: account.isBanned ?? false,
     isRefunded: account.isRefunded ?? false,
     bannedAt: account.bannedAt ?? null,
@@ -118,7 +165,9 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     guaranteeSalesCompleted: account.guaranteeSalesCompleted,
     salesCount: account.salesCount ?? account.guaranteeSalesCompleted ?? 0,
     referralCode: account.referralCode,
-    referralBalance: account.referralBalance,
+    referredBy: account.referredBy ?? null,
+    referralBalance: walletValue,
+    walletBalance: walletValue,
     profilePhoto: isHttpsImageUrl(account.profilePhoto) ? account.profilePhoto : null,
     socialLinks: account.socialLinks,
     payoutSettings: account.payoutSettings,
@@ -132,6 +181,7 @@ function buildFallbackSellerFromFirebaseUser(
   const displayParts = (user.displayName || '').trim().split(/\s+/).filter(Boolean);
   const firstName = cached?.firstName || displayParts[0] || 'Seller';
   const surname = cached?.surname || displayParts.slice(1).join(' ') || 'Account';
+  const walletVal = Number(cached?.walletBalance ?? cached?.referralBalance ?? 0);
 
   return {
     id: user.uid,
@@ -147,6 +197,8 @@ function buildFallbackSellerFromFirebaseUser(
     isActivated: cached?.isActivated ?? true,
     adminApproved: cached?.adminApproved ?? false,
     approvalStatus: cached?.approvalStatus ?? 'pending',
+    approvalDate: cached?.approvalDate ?? null,
+    approvedAt: cached?.approvedAt ?? null,
     isBanned: cached?.isBanned ?? false,
     isRefunded: cached?.isRefunded ?? false,
     bannedAt: cached?.bannedAt ?? null,
@@ -157,7 +209,9 @@ function buildFallbackSellerFromFirebaseUser(
     guaranteeSalesCompleted: cached?.salesCount ?? cached?.guaranteeSalesCompleted ?? 0,
     salesCount: cached?.salesCount ?? cached?.guaranteeSalesCompleted ?? 0,
     referralCode: cached?.referralCode || generateReferralCode(firstName),
-    referralBalance: cached?.referralBalance ?? 0,
+    referredBy: cached?.referredBy ?? null,
+    referralBalance: walletVal,
+    walletBalance: walletVal,
     profilePhoto: cached?.profilePhoto || (isHttpsImageUrl(user.photoURL) ? user.photoURL : null),
     socialLinks: cached?.socialLinks || {
       instagram: '',
@@ -177,6 +231,97 @@ function buildFallbackSellerFromFirebaseUser(
   };
 }
 
+function mergeFirestoreSellerData(
+  uid: string,
+  rawData: Record<string, unknown>,
+  base: SellerAccount
+): SellerAccount {
+  const data = rawData as Partial<SellerAccount> & Record<string, unknown>;
+  const syncedSales = Number(data.salesCount ?? data.guaranteeSalesCompleted ?? base.salesCount ?? 0);
+  const syncedBalance = Number(data.walletBalance ?? data.referralBalance ?? base.walletBalance ?? base.referralBalance ?? 0);
+  const isBanned = Boolean(data.isBanned || data.approvalStatus === 'banned');
+  const isRefunded = Boolean(data.isRefunded || data.approvalStatus === 'refunded');
+  const isApproved = Boolean(data.adminApproved || data.approvalStatus === 'approved');
+  const resolvedApprovalDate =
+    normalizeTimestampToIso(data.approvalDate) ||
+    normalizeTimestampToIso(data.approvedAt) ||
+    base.approvalDate ||
+    null;
+  const resolvedApprovedAt =
+    normalizeTimestampToIso(data.approvedAt) ||
+    normalizeTimestampToIso(data.approvalDate) ||
+    base.approvedAt ||
+    null;
+
+  return {
+    ...base,
+    ...data,
+    id: uid,
+    password: '',
+    email: (String(data.email || '') || base.email || '').toLowerCase(),
+    activatedAt: normalizeTimestampToIso(data.activatedAt) || base.activatedAt,
+    approvalDate: resolvedApprovalDate,
+    approvedAt: resolvedApprovedAt,
+    guaranteeSalesCompleted: syncedSales,
+    salesCount: syncedSales,
+    referralBalance: syncedBalance,
+    walletBalance: syncedBalance,
+    referredBy:
+      typeof data.referredBy === 'string' && data.referredBy.trim()
+        ? data.referredBy.trim()
+        : base.referredBy ?? null,
+    isBanned,
+    isRefunded,
+    adminApproved: isApproved,
+    approvalStatus:
+      data.approvalStatus ||
+      (isBanned
+        ? 'banned'
+        : isRefunded
+        ? 'refunded'
+        : isApproved
+        ? 'approved'
+        : 'pending'),
+    socialLinks: {
+      instagram: data.socialLinks?.instagram || '',
+      youtube: data.socialLinks?.youtube || '',
+      twitter: data.socialLinks?.twitter || '',
+      website: data.socialLinks?.website || '',
+    },
+    payoutSettings: {
+      upiId: data.payoutSettings?.upiId || '',
+      accountHolderName:
+        data.payoutSettings?.accountHolderName ||
+        `${data.firstName || base.firstName || 'Seller'} ${data.surname || base.surname || ''}`.trim(),
+      accountNumber: data.payoutSettings?.accountNumber || '',
+      ifscCode: data.payoutSettings?.ifscCode || '',
+    },
+  };
+}
+
+async function fetchReferredSellersFromFirestore(referralCode: string): Promise<ReferralActivityItem[]> {
+  if (!referralCode.trim()) return [];
+  const snap = await getDocs(
+    query(collection(db, 'sellers'), where('referredBy', '==', referralCode.trim()), limit(50))
+  );
+  const items: ReferralActivityItem[] = snap.docs.map((d) => {
+    const data = d.data() as Record<string, unknown>;
+    const fullName = `${String(data.firstName || 'Seller')} ${String(data.surname || '')}`.trim();
+    const joinedAt =
+      normalizeTimestampToIso(data.activatedAt) ||
+      normalizeTimestampToIso(data.createdAt) ||
+      new Date().toISOString();
+    return {
+      id: d.id,
+      referredSellerName: fullName || 'Verified Seller',
+      amount: 100,
+      status: 'Credited',
+      createdAt: joinedAt,
+    };
+  });
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 async function fetchSellerFromFirestore(
   user: User,
   cached?: SellerAccount | null
@@ -186,20 +331,15 @@ async function fetchSellerFromFirestore(
   const sellerSnap = await getDoc(sellerDocRef);
 
   const linksPath = `${sellerPath}/affiliateLinks`;
-  const referralsPath = `${sellerPath}/referrals`;
   const withdrawalsPath = `${sellerPath}/withdrawals`;
 
-  const [linksSnap, referralsSnap, withdrawalsSnap] = await Promise.all([
+  const [linksSnap, withdrawalsSnap] = await Promise.all([
     getDocs(query(collection(db, 'sellers', user.uid, 'affiliateLinks'), limit(50))).catch(
       (err) => {
         logFirestoreIssue(err, OperationType.LIST, linksPath);
         return null;
       }
     ),
-    getDocs(query(collection(db, 'sellers', user.uid, 'referrals'), limit(50))).catch((err) => {
-      logFirestoreIssue(err, OperationType.LIST, referralsPath);
-      return null;
-    }),
     getDocs(query(collection(db, 'sellers', user.uid, 'withdrawals'), limit(50))).catch((err) => {
       logFirestoreIssue(err, OperationType.LIST, withdrawalsPath);
       return null;
@@ -218,15 +358,6 @@ async function fetchSellerFromFirestore(
       )
     : cached?.affiliateLinks || [];
 
-  const referralHistory = referralsSnap
-    ? sortByCreatedDesc(
-        referralsSnap.docs.map((d) => ({
-          ...(d.data() as Omit<ReferralActivityItem, 'id'>),
-          id: d.id,
-        }))
-      )
-    : cached?.referralHistory || [];
-
   const withdrawalHistory = withdrawalsSnap
     ? sortByCreatedDesc(
         withdrawalsSnap.docs.map((d) => ({
@@ -236,50 +367,20 @@ async function fetchSellerFromFirestore(
       )
     : cached?.withdrawalHistory || [];
 
-  if (!sellerSnap.exists()) {
-    const base = buildFallbackSellerFromFirebaseUser(user, cached);
-    return {
-      ...base,
-      affiliateLinks,
-      referralHistory,
-      withdrawalHistory,
-    };
-  }
+  const base = buildFallbackSellerFromFirebaseUser(user, cached);
+  const resolvedSeller = sellerSnap.exists()
+    ? mergeFirestoreSellerData(user.uid, sellerSnap.data() as Record<string, unknown>, base)
+    : base;
 
-  const data = sellerSnap.data() as Partial<SellerAccount>;
-  const syncedSales = data.salesCount ?? data.guaranteeSalesCompleted ?? 0;
+  const referralHistory = resolvedSeller.referralCode
+    ? await fetchReferredSellersFromFirestore(resolvedSeller.referralCode).catch((err) => {
+        logFirestoreIssue(err, OperationType.LIST, 'sellers');
+        return cached?.referralHistory || [];
+      })
+    : [];
+
   return {
-    ...buildFallbackSellerFromFirebaseUser(user, cached),
-    ...data,
-    id: user.uid,
-    password: '',
-    email: (data.email || user.email || cached?.email || '').toLowerCase(),
-    guaranteeSalesCompleted: syncedSales,
-    salesCount: syncedSales,
-    adminApproved: Boolean(data.adminApproved || data.approvalStatus === 'approved'),
-    approvalStatus:
-      data.approvalStatus ||
-      (data.isBanned
-        ? 'banned'
-        : data.isRefunded
-        ? 'refunded'
-        : data.adminApproved
-        ? 'approved'
-        : 'pending'),
-    socialLinks: {
-      instagram: data.socialLinks?.instagram || '',
-      youtube: data.socialLinks?.youtube || '',
-      twitter: data.socialLinks?.twitter || '',
-      website: data.socialLinks?.website || '',
-    },
-    payoutSettings: {
-      upiId: data.payoutSettings?.upiId || '',
-      accountHolderName:
-        data.payoutSettings?.accountHolderName ||
-        `${data.firstName || 'Seller'} ${data.surname || ''}`.trim(),
-      accountNumber: data.payoutSettings?.accountNumber || '',
-      ifscCode: data.payoutSettings?.ifscCode || '',
-    },
+    ...resolvedSeller,
     affiliateLinks,
     referralHistory,
     withdrawalHistory,
@@ -316,7 +417,6 @@ interface SellerPlatformContextValue {
   }) => { success: boolean; error?: string; link?: AffiliateLinkItem };
   deleteAffiliateLink: (linkId: string) => void;
   recordLinkClick: (linkId: string) => void;
-  simulateReferralBonus: () => void;
   withdrawReferralFunds: () => { success: boolean; error?: string; amount?: number };
   uploadSellerPhoto: (file: File) => Promise<string | null>;
   updateProfile: (payload: {
@@ -330,17 +430,6 @@ interface SellerPlatformContextValue {
 }
 
 const SellerPlatformContext = createContext<SellerPlatformContextValue | null>(null);
-
-const SIMULATED_REFERRED_SELLERS = [
-  'Vikram Sharma',
-  'Ananya Iyer',
-  'Kabir Malhotra',
-  'Neha Gupta',
-  'Devansh Patel',
-  'Meera Krishnan',
-  'Siddharth Joshi',
-  'Pooja Deshmukh',
-];
 
 export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [accounts, setAccounts] = useState<SellerAccount[]>(() => {
@@ -367,13 +456,22 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
 
   const [draft, setDraft] = useState<RegistrationDraft>(() => {
+    const capturedRef = captureReferralFromLocation();
     try {
       const raw = localStorage.getItem(STORAGE_DRAFT_KEY);
       if (raw) {
-        return { ...DEFAULT_DRAFT, ...JSON.parse(raw) };
+        const parsed = JSON.parse(raw) as Partial<RegistrationDraft>;
+        return {
+          ...DEFAULT_DRAFT,
+          ...parsed,
+          referredByCode: capturedRef || parsed.referredByCode || '',
+        };
       }
     } catch {}
-    return DEFAULT_DRAFT;
+    return {
+      ...DEFAULT_DRAFT,
+      referredByCode: capturedRef,
+    };
   });
 
   const [notice, setNotice] = useState<SnackbarNotice | null>(null);
@@ -400,14 +498,20 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
     } catch {}
   }, [draft]);
 
-  // Capture ?ref=CODE into registration draft if present in URL
+  // Capture ?ref=CODE immediately into localStorage ('clickbarry_ref') & registration draft
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const ref = params.get('ref')?.trim();
-    if (ref) {
-      setDraft((prev) => ({ ...prev, referredByCode: ref }));
-    }
+    const syncRefFromUrl = () => {
+      const refCode = captureReferralFromLocation();
+      if (refCode) {
+        setDraft((prev) =>
+          prev.referredByCode === refCode ? prev : { ...prev, referredByCode: refCode }
+        );
+      }
+    };
+    syncRefFromUrl();
+    window.addEventListener('popstate', syncRefFromUrl);
+    return () => window.removeEventListener('popstate', syncRefFromUrl);
   }, []);
 
   // Subscribe to Firebase Auth state changes and hydrate Firestore seller workspace
@@ -491,6 +595,89 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
   }, [notice]);
 
   const currentSeller = accounts.find((a) => a.id === activeSellerId) || null;
+  const activeReferralCode = currentSeller?.referralCode || '';
+
+  // Real-time Firestore listener on seller document (live Admin approval unlock & wallet updates)
+  useEffect(() => {
+    if (!activeSellerId || !auth.currentUser || auth.currentUser.uid !== activeSellerId) {
+      return;
+    }
+    const sellerRef = doc(db, 'sellers', activeSellerId);
+    const unsubscribeSeller = onSnapshot(
+      sellerRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, unknown>;
+        setAccounts((prevList) =>
+          prevList.map((acc) =>
+            acc.id === activeSellerId
+              ? mergeFirestoreSellerData(activeSellerId, data, acc)
+              : acc
+          )
+        );
+      },
+      (err) => {
+        logFirestoreIssue(err, OperationType.GET, `sellers/${activeSellerId}`);
+      }
+    );
+
+    return () => {
+      unsubscribeSeller();
+    };
+  }, [activeSellerId]);
+
+  // Real-time Firestore listener for sellers referred by the current seller
+  useEffect(() => {
+    if (
+      !activeSellerId ||
+      !activeReferralCode ||
+      !auth.currentUser ||
+      auth.currentUser.uid !== activeSellerId
+    ) {
+      return;
+    }
+
+    const referredQuery = query(
+      collection(db, 'sellers'),
+      where('referredBy', '==', activeReferralCode),
+      limit(50)
+    );
+
+    const unsubscribeReferrals = onSnapshot(
+      referredQuery,
+      (snap) => {
+        const items: ReferralActivityItem[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const fullName = `${String(data.firstName || 'Seller')} ${String(data.surname || '')}`.trim();
+          const joinedAt =
+            normalizeTimestampToIso(data.activatedAt) ||
+            normalizeTimestampToIso(data.createdAt) ||
+            new Date().toISOString();
+          return {
+            id: d.id,
+            referredSellerName: fullName || 'Verified Seller',
+            amount: 100,
+            status: 'Credited',
+            createdAt: joinedAt,
+          };
+        });
+        items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+        setAccounts((prevList) =>
+          prevList.map((acc) =>
+            acc.id === activeSellerId ? { ...acc, referralHistory: items } : acc
+          )
+        );
+      },
+      (err) => {
+        logFirestoreIssue(err, OperationType.LIST, 'sellers');
+      }
+    );
+
+    return () => {
+      unsubscribeReferrals();
+    };
+  }, [activeSellerId, activeReferralCode]);
 
   const updateCurrentSeller = useCallback(
     (updater: (prev: SellerAccount) => SellerAccount) => {
@@ -507,7 +694,10 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
   }, []);
 
   const resetDraft = useCallback(() => {
-    setDraft(DEFAULT_DRAFT);
+    setDraft({
+      ...DEFAULT_DRAFT,
+      referredByCode: readSavedReferralCode(),
+    });
   }, []);
 
   const isEmailRegistered = useCallback(
@@ -664,6 +854,11 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       }
     }
 
+    const savedRefCode = (readSavedReferralCode() || draft.referredByCode || '').trim();
+    const generatedCode = generateReferralCode(cleanFirst);
+    const effectiveReferredBy =
+      savedRefCode && savedRefCode !== generatedCode ? savedRefCode : null;
+
     const newAccount: SellerAccount = {
       id: uid,
       firstName: cleanFirst,
@@ -678,6 +873,8 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       isActivated: true,
       adminApproved: false,
       approvalStatus: 'pending',
+      approvalDate: null,
+      approvedAt: null,
       isBanned: false,
       isRefunded: false,
       bannedAt: null,
@@ -687,8 +884,10 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       guaranteeTargetMax: 10,
       guaranteeSalesCompleted: 0,
       salesCount: 0,
-      referralCode: generateReferralCode(cleanFirst),
+      referralCode: generatedCode,
+      referredBy: effectiveReferredBy,
       referralBalance: 0,
+      walletBalance: 0,
       profilePhoto: null,
       socialLinks: {
         instagram: '',
@@ -709,15 +908,57 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
 
     if (auth.currentUser && auth.currentUser.uid === uid) {
       const sellerPath = `sellers/${uid}`;
-      setDoc(doc(db, 'sellers', uid), toFirestoreSellerProfile(newAccount)).catch((err) => {
+      try {
+        await setDoc(doc(db, 'sellers', uid), toFirestoreSellerProfile(newAccount));
+      } catch (err) {
         logFirestoreIssue(err, OperationType.CREATE, sellerPath);
-      });
+      }
+
+      if (effectiveReferredBy) {
+        try {
+          const referrerQuery = query(
+            collection(db, 'sellers'),
+            where('referralCode', '==', effectiveReferredBy),
+            limit(1)
+          );
+          const referrerSnap = await getDocs(referrerQuery);
+          if (!referrerSnap.empty) {
+            const referrerDoc = referrerSnap.docs[0];
+            if (referrerDoc.id !== uid) {
+              await updateDoc(referrerDoc.ref, {
+                walletBalance: increment(100),
+                referralBalance: increment(100),
+              });
+            }
+          }
+        } catch (err) {
+          logFirestoreIssue(err, OperationType.UPDATE, 'sellers');
+        }
+      }
     }
 
+    try {
+      localStorage.removeItem(STORAGE_REF_KEY);
+    } catch {}
+
     setAccounts((prev) => {
-      const filtered = prev.filter(
-        (a) => a.id !== uid && a.email.toLowerCase() !== normalizedEmail
-      );
+      const filtered = prev
+        .filter((a) => a.id !== uid && a.email.toLowerCase() !== normalizedEmail)
+        .map((a) => {
+          if (
+            effectiveReferredBy &&
+            a.referralCode === effectiveReferredBy &&
+            !(auth.currentUser && auth.currentUser.uid === uid)
+          ) {
+            const nextBal = Number(a.walletBalance ?? a.referralBalance ?? 0) + 100;
+            return {
+              ...a,
+              walletBalance: nextBal,
+              referralBalance: nextBal,
+            };
+          }
+          return a;
+        });
       return [newAccount, ...filtered];
     });
     setActiveSellerId(uid);
@@ -727,7 +968,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       value: 999,
     });
     showNotice(
-      '₹999 Lifetime Seller Access activated! Welcome to your Clickbarry workspace.',
+      '₹999 Lifetime Seller Access activated! Your account is now under compliance review (7–14 days).',
       'success'
     );
     return { success: true, account: newAccount };
@@ -749,6 +990,22 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       url: string;
       category: SellerCategory;
     }): { success: boolean; error?: string; link?: AffiliateLinkItem } => {
+      const isApproved =
+        currentSeller?.approvalStatus === 'approved' || Boolean(currentSeller?.adminApproved);
+      if (!currentSeller || !isApproved) {
+        return {
+          success: false,
+          error:
+            'Your seller account is currently under review. You cannot list affiliate links until your account is approved by the Admin.',
+        };
+      }
+      if (currentSeller.isBanned) {
+        return {
+          success: false,
+          error: 'This seller account is suspended and cannot publish links.',
+        };
+      }
+
       const title = input.title.trim();
       if (title.length < 3) {
         return {
@@ -795,7 +1052,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       showNotice(`Published "${title}" to your active affiliate links.`, 'success');
       return { success: true, link: newLink };
     },
-    [activeSellerId, updateCurrentSeller, showNotice]
+    [activeSellerId, currentSeller, updateCurrentSeller, showNotice]
   );
 
   const deleteAffiliateLink = useCallback(
@@ -836,41 +1093,6 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
     [activeSellerId, updateCurrentSeller]
   );
 
-  const simulateReferralBonus = useCallback(() => {
-    let createdEntry: ReferralActivityItem | null = null;
-
-    updateCurrentSeller((prev) => {
-      const index = prev.referralHistory.length % SIMULATED_REFERRED_SELLERS.length;
-      const newEntry: ReferralActivityItem = {
-        id: `ref_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        referredSellerName: SIMULATED_REFERRED_SELLERS[index],
-        amount: 100,
-        status: 'Credited',
-        createdAt: new Date().toISOString(),
-      };
-      createdEntry = newEntry;
-      return {
-        ...prev,
-        referralBalance: prev.referralBalance + 100,
-        referralHistory: [newEntry, ...prev.referralHistory],
-      };
-    });
-
-    if (auth.currentUser && activeSellerId === auth.currentUser.uid && createdEntry) {
-      const uid = auth.currentUser.uid;
-      const entry = createdEntry as ReferralActivityItem;
-      setDoc(doc(db, 'sellers', uid, 'referrals', entry.id), entry).catch((err) =>
-        logFirestoreIssue(err, OperationType.CREATE, `sellers/${uid}/referrals/${entry.id}`)
-      );
-      updateDoc(doc(db, 'sellers', uid), {
-        referralBalance: increment(100),
-      }).catch((err) => logFirestoreIssue(err, OperationType.UPDATE, `sellers/${uid}`));
-    }
-
-    trackFirebaseEvent('simulate_referral', { amount: 100 });
-    showNotice('₹100 instant referral commission credited to your wallet!', 'success');
-  }, [activeSellerId, updateCurrentSeller, showNotice]);
-
   const withdrawReferralFunds = useCallback((): {
     success: boolean;
     error?: string;
@@ -879,7 +1101,10 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
     if (!currentSeller) {
       return { success: false, error: 'Not authenticated.' };
     }
-    if (currentSeller.referralBalance < 500) {
+    const currentWalletBalance = Number(
+      currentSeller.walletBalance ?? currentSeller.referralBalance ?? 0
+    );
+    if (currentWalletBalance < 500) {
       return {
         success: false,
         error:
@@ -899,7 +1124,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       };
     }
 
-    const amountToWithdraw = currentSeller.referralBalance;
+    const amountToWithdraw = currentWalletBalance;
     const destination = hasUpi
       ? `UPI • ${upiId.trim()}`
       : `Bank • ****${accountNumber.trim().slice(-4)} (${ifscCode.trim().toUpperCase()})`;
@@ -915,6 +1140,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
     updateCurrentSeller((prev) => ({
       ...prev,
       referralBalance: 0,
+      walletBalance: 0,
       withdrawalHistory: [withdrawalRecord, ...prev.withdrawalHistory],
     }));
 
@@ -938,6 +1164,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       );
       updateDoc(doc(db, 'sellers', uid), {
         referralBalance: 0,
+        walletBalance: 0,
       }).catch((err) => logFirestoreIssue(err, OperationType.UPDATE, `sellers/${uid}`));
     }
 
@@ -1046,8 +1273,14 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
   );
 
   const getRemainingGuaranteeDays = useCallback((): number => {
-    if (!currentSeller?.activatedAt) return 30;
-    const elapsedMs = Date.now() - new Date(currentSeller.activatedAt).getTime();
+    if (!currentSeller) return 30;
+    const isApproved =
+      currentSeller.approvalStatus === 'approved' || Boolean(currentSeller.adminApproved);
+    if (!isApproved) return 30;
+    const startDate =
+      currentSeller.approvalDate || currentSeller.approvedAt || currentSeller.activatedAt;
+    if (!startDate) return 30;
+    const elapsedMs = Date.now() - new Date(startDate).getTime();
     const elapsedDays = Math.floor(elapsedMs / (1000 * 60 * 60 * 24));
     return Math.max(0, 30 - Math.max(0, elapsedDays));
   }, [currentSeller]);
@@ -1070,7 +1303,6 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
         addAffiliateLink,
         deleteAffiliateLink,
         recordLinkClick,
-        simulateReferralBonus,
         withdrawReferralFunds,
         uploadSellerPhoto,
         updateProfile,

@@ -59,6 +59,23 @@ function getErrorMessage(err: unknown): string {
   return String(err);
 }
 
+function normalizeTimestamp(val: unknown): string | null {
+  if (typeof val === 'string' && val.trim()) return val.trim();
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate?: unknown }).toDate === 'function'
+  ) {
+    try {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function logAdminFirestoreError(err: unknown, op: OperationType, path: string): void {
   const info = buildFirestoreErrorInfo(err, op, path);
   console.error('Firestore Error: ', JSON.stringify(info));
@@ -100,11 +117,15 @@ export const AdminPanelPage: React.FC = () => {
     try {
       const sellersSnap = await getDocs(query(collection(db, 'sellers'), limit(100)));
       const loadedSellers: AdminSellerRecord[] = sellersSnap.docs.map((docSnap) => {
-        const data = docSnap.data() as Partial<AdminSellerRecord>;
+        const data = docSnap.data() as Partial<AdminSellerRecord> & Record<string, unknown>;
         const sales = Number(data.salesCount ?? data.guaranteeSalesCompleted ?? 0);
+        const walletVal = Number(data.walletBalance ?? data.referralBalance ?? 0);
         const isApproved = Boolean(data.adminApproved || data.approvalStatus === 'approved');
         const isBanned = Boolean(data.isBanned || data.approvalStatus === 'banned');
         const isRefunded = Boolean(data.isRefunded || data.approvalStatus === 'refunded');
+        const normalizedActivatedAt = normalizeTimestamp(data.activatedAt);
+        const normalizedApprovalDate =
+          normalizeTimestamp(data.approvalDate) || normalizeTimestamp(data.approvedAt);
 
         return {
           id: docSnap.id,
@@ -124,16 +145,19 @@ export const AdminPanelPage: React.FC = () => {
             (isBanned ? 'banned' : isRefunded ? 'refunded' : isApproved ? 'approved' : 'pending'),
           isBanned,
           isRefunded,
-          bannedAt: data.bannedAt || null,
-          activatedAt: data.activatedAt || null,
-          approvedAt: data.approvedAt,
+          bannedAt: normalizeTimestamp(data.bannedAt),
+          activatedAt: normalizedActivatedAt,
+          approvalDate: normalizedApprovalDate,
+          approvedAt: normalizedApprovalDate || undefined,
           guaranteePeriodDays: data.guaranteePeriodDays ?? 30,
           guaranteeTargetMin: data.guaranteeTargetMin ?? 5,
           guaranteeTargetMax: data.guaranteeTargetMax ?? 10,
           guaranteeSalesCompleted: sales,
           salesCount: sales,
           referralCode: data.referralCode || '',
-          referralBalance: Number(data.referralBalance ?? 0),
+          referredBy: typeof data.referredBy === 'string' ? data.referredBy : null,
+          referralBalance: walletVal,
+          walletBalance: walletVal,
           profilePhoto: data.profilePhoto || null,
           socialLinks: data.socialLinks || {
             instagram: '',
@@ -319,6 +343,7 @@ export const AdminPanelPage: React.FC = () => {
                 isRefunded: false,
                 bannedAt: null,
                 activatedAt: item.activatedAt || now,
+                approvalDate: now,
                 approvedAt: now,
               }
             : item
@@ -509,6 +534,7 @@ export const AdminPanelPage: React.FC = () => {
         updates.push(
           updateDoc(doc(db, 'sellers', wd.sellerId), {
             referralBalance: increment(wd.amount),
+            walletBalance: increment(wd.amount),
           })
         );
       }
@@ -524,7 +550,13 @@ export const AdminPanelPage: React.FC = () => {
       if (nextStatus === 'Rejected' && wd.status === 'Processing' && wd.sellerId) {
         setSellers((prev) =>
           prev.map((s) =>
-            s.id === wd.sellerId ? { ...s, referralBalance: s.referralBalance + wd.amount } : s
+            s.id === wd.sellerId
+              ? {
+                  ...s,
+                  referralBalance: (s.walletBalance ?? s.referralBalance) + wd.amount,
+                  walletBalance: (s.walletBalance ?? s.referralBalance) + wd.amount,
+                }
+              : s
           )
         );
       }
@@ -988,7 +1020,7 @@ export const AdminPanelPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono-tabular font-semibold text-[#202124] whitespace-nowrap">
-                            ₹{(seller.referralBalance || 0).toLocaleString('en-IN')}
+                            ₹{(seller.walletBalance ?? seller.referralBalance ?? 0).toLocaleString('en-IN')}
                           </td>
                           <td className="py-3.5 px-5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-2">
