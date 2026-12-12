@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Users,
   Wallet,
+  Headphones,
   X,
 } from 'lucide-react';
 import {
@@ -32,7 +33,11 @@ import {
 } from 'firebase/firestore';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
 import { buildFirestoreErrorInfo, db, OperationType } from '../lib/firebase';
-import { SellerAccount, WithdrawalHistoryItem } from '../types/seller';
+import {
+  SellerAccount,
+  SupportTicketRecord,
+  WithdrawalHistoryItem,
+} from '../types/seller';
 import { useSellerPlatform } from '../context/SellerPlatformContext';
 
 const ADMIN_SESSION_KEY = 'clickbarry_admin_unlocked_v2';
@@ -50,9 +55,10 @@ interface AdminWithdrawalRecord extends WithdrawalHistoryItem {
   hasSubcollectionDoc: boolean;
 }
 
-type AdminTab = 'sellers' | 'withdrawals';
+type AdminTab = 'sellers' | 'withdrawals' | 'tickets';
 type SellerFilter = 'all' | 'pending' | 'approved' | 'banned' | 'refunded';
 type WithdrawalFilter = 'all' | 'Processing' | 'Paid' | 'Rejected';
+type TicketFilter = 'all' | 'open' | 'resolved';
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -99,6 +105,7 @@ export const AdminPanelPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AdminTab>('sellers');
   const [sellers, setSellers] = useState<AdminSellerRecord[]>([]);
   const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRecord[]>([]);
+  const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
@@ -106,6 +113,7 @@ export const AdminPanelPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sellerFilter, setSellerFilter] = useState<SellerFilter>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<WithdrawalFilter>('all');
+  const [ticketFilter, setTicketFilter] = useState<TicketFilter>('all');
 
   const [banTarget, setBanTarget] = useState<AdminSellerRecord | null>(null);
   const [refundTarget, setRefundTarget] = useState<AdminSellerRecord | null>(null);
@@ -284,6 +292,39 @@ export const AdminPanelPage: React.FC = () => {
         b.createdAt.localeCompare(a.createdAt)
       );
       setWithdrawals(sortedWithdrawals);
+
+      // 3. Query `support_tickets` collection
+      try {
+        const ticketsSnap = await getDocs(
+          query(collection(db, 'support_tickets'), limit(100))
+        );
+        const loadedTickets: SupportTicketRecord[] = ticketsSnap.docs.map((ticketDoc) => {
+          const data = ticketDoc.data() as Record<string, unknown>;
+          const sellerId = String(data.sellerId || '');
+          const matchedSeller = sellerId ? sellerById.get(sellerId) : undefined;
+          const resolvedName =
+            String(data.sellerName || '') ||
+            (matchedSeller
+              ? `${matchedSeller.firstName} ${matchedSeller.surname}`.trim()
+              : 'Seller');
+          const resolvedEmail = String(data.sellerEmail || '') || matchedSeller?.email || '';
+          return {
+            id: ticketDoc.id,
+            sellerId,
+            sellerName: resolvedName,
+            sellerEmail: resolvedEmail,
+            category: String(data.category || 'Other'),
+            message: String(data.message || ''),
+            status: data.status === 'resolved' ? 'resolved' : 'open',
+            createdAt: normalizeTimestamp(data.createdAt) || new Date().toISOString(),
+            resolvedAt: normalizeTimestamp(data.resolvedAt),
+          };
+        });
+        loadedTickets.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setTickets(loadedTickets);
+      } catch (err) {
+        logAdminFirestoreError(err, OperationType.LIST, 'support_tickets');
+      }
     } catch (err) {
       logAdminFirestoreError(err, OperationType.LIST, 'sellers');
       const msg = getErrorMessage(err);
@@ -605,6 +646,33 @@ export const AdminPanelPage: React.FC = () => {
     }
   };
 
+  const handleResolveTicket = async (ticket: SupportTicketRecord) => {
+    const actionKey = `ticket_${ticket.id}`;
+    setBusyActionId(actionKey);
+    const now = new Date().toISOString();
+
+    try {
+      await updateDoc(doc(db, 'support_tickets', ticket.id), {
+        status: 'resolved',
+        resolvedAt: serverTimestamp(),
+      });
+
+      setTickets((prev) =>
+        prev.map((item) =>
+          item.id === ticket.id
+            ? { ...item, status: 'resolved', resolvedAt: now }
+            : item
+        )
+      );
+      showNotice(`Marked support ticket from ${ticket.sellerName} as Resolved.`, 'success');
+    } catch (err) {
+      logAdminFirestoreError(err, OperationType.UPDATE, `support_tickets/${ticket.id}`);
+      showNotice(`Failed to resolve ticket: ${getErrorMessage(err)}`, 'error');
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
   const filteredSellers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sellers.filter((s) => {
@@ -652,6 +720,22 @@ export const AdminPanelPage: React.FC = () => {
       );
     });
   }, [withdrawals, withdrawalFilter, searchQuery]);
+
+  const filteredTickets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tickets.filter((t) => {
+      if (ticketFilter !== 'all' && t.status !== ticketFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        t.sellerName.toLowerCase().includes(q) ||
+        t.sellerEmail.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
+        t.message.toLowerCase().includes(q)
+      );
+    });
+  }, [tickets, ticketFilter, searchQuery]);
 
   const stats = useMemo(() => {
     const totalSellers = sellers.length;
@@ -882,6 +966,18 @@ export const AdminPanelPage: React.FC = () => {
               >
                 Withdrawals ({withdrawals.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('tickets')}
+                className={`px-4 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                  activeTab === 'tickets'
+                    ? 'bg-white text-[#202124] shadow-sm'
+                    : 'text-[#5F6368] hover:text-[#202124]'
+                }`}
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                <span>Support Tickets ({tickets.length})</span>
+              </button>
             </div>
 
             {/* Search + Status Filter */}
@@ -895,7 +991,9 @@ export const AdminPanelPage: React.FC = () => {
                   placeholder={
                     activeTab === 'sellers'
                       ? 'Search seller name, email, category...'
-                      : 'Search seller, email, UPI or bank...'
+                      : activeTab === 'withdrawals'
+                      ? 'Search seller, email, UPI or bank...'
+                      : 'Search seller, email, category or message...'
                   }
                   className="w-full h-9 pl-9 pr-3 rounded-lg border border-[#DADCE0] bg-white text-xs text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8]"
                 />
@@ -926,7 +1024,7 @@ export const AdminPanelPage: React.FC = () => {
                     </button>
                   ))}
                 </div>
-              ) : (
+              ) : activeTab === 'withdrawals' ? (
                 <div className="flex items-center gap-1 p-1 bg-[#F1F3F4] rounded-lg overflow-x-auto">
                   {(
                     [
@@ -942,6 +1040,29 @@ export const AdminPanelPage: React.FC = () => {
                       onClick={() => setWithdrawalFilter(opt.id)}
                       className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         withdrawalFilter === opt.id
+                          ? 'bg-white text-[#202124] shadow-sm'
+                          : 'text-[#5F6368] hover:text-[#202124]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 p-1 bg-[#F1F3F4] rounded-lg overflow-x-auto">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'open', label: 'Open' },
+                      { id: 'resolved', label: 'Resolved' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTicketFilter(opt.id)}
+                      className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        ticketFilter === opt.id
                           ? 'bg-white text-[#202124] shadow-sm'
                           : 'text-[#5F6368] hover:text-[#202124]'
                       }`}
@@ -1116,73 +1237,186 @@ export const AdminPanelPage: React.FC = () => {
                 </table>
               </div>
             )
-          ) : filteredWithdrawals.length === 0 ? (
-            <div className="py-16 px-6 text-center space-y-2">
-              <p className="text-sm font-semibold text-[#202124]">
-                {withdrawals.length === 0
-                  ? 'No withdrawal requests recorded in Firestore'
-                  : 'No withdrawals match your filter'}
-              </p>
-              <p className="text-xs text-[#5F6368] max-w-md mx-auto">
-                Seller referral payout requests from Firestore `withdrawals` will appear here once submitted.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#F8F9FA] border-b border-[#E8EAED] text-[11px] font-semibold uppercase tracking-wider text-[#5F6368]">
-                    <th className="py-3 px-5">Seller</th>
-                    <th className="py-3 px-4">Destination</th>
-                    <th className="py-3 px-4">Requested On</th>
-                    <th className="py-3 px-4 text-right">Amount</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-5 text-right">Payout Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E8EAED] text-sm">
-                  {filteredWithdrawals.map((wd) => {
-                    const isBusy = busyActionId === `wd_${wd.id}`;
-                    const isPaid = wd.status === 'Paid' || wd.status === 'Completed';
-                    const statusClass = isPaid
-                      ? 'text-[#137333]'
-                      : wd.status === 'Rejected'
-                      ? 'text-[#D93025]'
-                      : 'text-[#B06000]';
+          ) : activeTab === 'withdrawals' ? (
+            filteredWithdrawals.length === 0 ? (
+              <div className="py-16 px-6 text-center space-y-2">
+                <p className="text-sm font-semibold text-[#202124]">
+                  {withdrawals.length === 0
+                    ? 'No withdrawal requests recorded in Firestore'
+                    : 'No withdrawals match your filter'}
+                </p>
+                <p className="text-xs text-[#5F6368] max-w-md mx-auto">
+                  Seller referral payout requests from Firestore `withdrawals` will appear here once submitted.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8F9FA] border-b border-[#E8EAED] text-[11px] font-semibold uppercase tracking-wider text-[#5F6368]">
+                      <th className="py-3 px-5">Seller</th>
+                      <th className="py-3 px-4">Destination</th>
+                      <th className="py-3 px-4">Requested On</th>
+                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-5 text-right">Payout Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E8EAED] text-sm">
+                    {filteredWithdrawals.map((wd) => {
+                      const isBusy = busyActionId === `wd_${wd.id}`;
+                      const isPaid = wd.status === 'Paid' || wd.status === 'Completed';
+                      const statusClass = isPaid
+                        ? 'text-[#137333]'
+                        : wd.status === 'Rejected'
+                        ? 'text-[#D93025]'
+                        : 'text-[#B06000]';
 
-                    return (
-                      <tr key={wd.id} className="hover:bg-[#F8F9FA]/80 transition-colors">
-                        <td className="py-3.5 px-5 max-w-[240px]">
-                          <p className="font-semibold text-[#202124] truncate">{wd.sellerName}</p>
-                          <p className="text-xs text-[#5F6368] truncate">{wd.sellerEmail || wd.sellerId}</p>
-                        </td>
-                        <td className="py-3.5 px-4 max-w-[260px]">
-                          <p className="font-mono-tabular text-xs font-medium text-[#202124] truncate">
-                            {wd.destination}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono-tabular text-xs text-[#5F6368] whitespace-nowrap">
-                          {new Date(wd.createdAt).toLocaleDateString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-[#202124] whitespace-nowrap">
-                          ₹{wd.amount.toLocaleString('en-IN')}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span className={`text-xs font-semibold ${statusClass}`}>
-                            {isPaid ? 'Paid' : wd.status}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                          {wd.status === 'Processing' ? (
-                            <div className="inline-flex items-center justify-end gap-2">
+                      return (
+                        <tr key={wd.id} className="hover:bg-[#F8F9FA]/80 transition-colors">
+                          <td className="py-3.5 px-5 max-w-[240px]">
+                            <p className="font-semibold text-[#202124] truncate">{wd.sellerName}</p>
+                            <p className="text-xs text-[#5F6368] truncate">{wd.sellerEmail || wd.sellerId}</p>
+                          </td>
+                          <td className="py-3.5 px-4 max-w-[260px]">
+                            <p className="font-mono-tabular text-xs font-medium text-[#202124] truncate">
+                              {wd.destination}
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono-tabular text-xs text-[#5F6368] whitespace-nowrap">
+                            {new Date(wd.createdAt).toLocaleDateString('en-IN', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-[#202124] whitespace-nowrap">
+                            ₹{wd.amount.toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span className={`text-xs font-semibold ${statusClass}`}>
+                              {isPaid ? 'Paid' : wd.status}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                            {wd.status === 'Processing' ? (
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUpdateWithdrawalStatus(wd, 'Paid')}
+                                  className="h-8 px-3 rounded-lg bg-[#1E8E3E] hover:bg-[#137333] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Mark Paid</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUpdateWithdrawalStatus(wd, 'Rejected')}
+                                  className="h-8 px-3 rounded-lg border border-[#FAD2CF] bg-[#FCE8E6] hover:bg-[#FAD2CF]/70 disabled:opacity-60 text-xs font-semibold text-[#D93025] whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  Reject &amp; Refund
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-[#5F6368]">
+                                {wd.processedAt
+                                  ? `Updated ${new Date(wd.processedAt).toLocaleDateString('en-IN')}`
+                                  : 'Finalized'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : activeTab === 'tickets' ? (
+            filteredTickets.length === 0 ? (
+              <div className="py-16 px-6 text-center space-y-2">
+                <p className="text-sm font-semibold text-[#202124]">
+                  {tickets.length === 0
+                    ? 'No support tickets recorded in Firestore'
+                    : 'No support tickets match your filter'}
+                </p>
+                <p className="text-xs text-[#5F6368] max-w-md mx-auto">
+                  Seller inquiries submitted from the Customer Support tab (`support_tickets`) will appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8F9FA] border-b border-[#E8EAED] text-[11px] font-semibold uppercase tracking-wider text-[#5F6368]">
+                      <th className="py-3 px-5">Seller</th>
+                      <th className="py-3 px-4">Category</th>
+                      <th className="py-3 px-4">Message</th>
+                      <th className="py-3 px-4">Submitted</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E8EAED] text-sm">
+                    {filteredTickets.map((ticket) => {
+                      const isBusy = busyActionId === `ticket_${ticket.id}`;
+                      const isResolved = ticket.status === 'resolved';
+                      return (
+                        <tr key={ticket.id} className="hover:bg-[#F8F9FA]/80 transition-colors">
+                          <td className="py-3.5 px-5 max-w-[220px]">
+                            <p className="font-semibold text-[#202124] truncate">
+                              {ticket.sellerName}
+                            </p>
+                            <p className="text-xs text-[#5F6368] truncate">
+                              {ticket.sellerEmail || ticket.sellerId}
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#F1F3F4] text-xs font-medium text-[#3C4043]">
+                              {ticket.category}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 max-w-[360px]">
+                            <p className="text-xs text-[#202124] leading-relaxed whitespace-pre-wrap break-words">
+                              {ticket.message}
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono-tabular text-xs text-[#5F6368] whitespace-nowrap">
+                            {new Date(ticket.createdAt).toLocaleDateString('en-IN', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-md border text-xs font-semibold ${
+                                isResolved
+                                  ? 'bg-[#E6F4EA] border-[#CEEAD6] text-[#137333]'
+                                  : 'bg-[#FEF7E0] border-[#FDE293] text-[#B06000]'
+                              }`}
+                            >
+                              {isResolved ? 'Resolved' : 'Open'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                            {isResolved ? (
+                              <span className="text-xs text-[#5F6368]">
+                                {ticket.resolvedAt
+                                  ? `Resolved ${new Date(ticket.resolvedAt).toLocaleDateString('en-IN')}`
+                                  : 'Resolved'}
+                              </span>
+                            ) : (
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleUpdateWithdrawalStatus(wd, 'Paid')}
+                                onClick={() => void handleResolveTicket(ticket)}
                                 className="h-8 px-3 rounded-lg bg-[#1E8E3E] hover:bg-[#137333] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 {isBusy ? (
@@ -1190,32 +1424,18 @@ export const AdminPanelPage: React.FC = () => {
                                 ) : (
                                   <CheckCircle2 className="w-3.5 h-3.5" />
                                 )}
-                                <span>Mark Paid</span>
+                                <span>Mark Resolved</span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleUpdateWithdrawalStatus(wd, 'Rejected')}
-                                className="h-8 px-3 rounded-lg border border-[#FAD2CF] bg-[#FCE8E6] hover:bg-[#FAD2CF]/70 disabled:opacity-60 text-xs font-semibold text-[#D93025] whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                Reject &amp; Refund
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-[#5F6368]">
-                              {wd.processedAt
-                                ? `Updated ${new Date(wd.processedAt).toLocaleDateString('en-IN')}`
-                                : 'Finalized'}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : null}
         </section>
       </main>
 

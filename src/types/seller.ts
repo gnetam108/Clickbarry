@@ -107,7 +107,29 @@ export interface RegistrationDraft {
   referredByCode: string;
 }
 
-export type DashboardSection = 'dashboard' | 'links' | 'referrals' | 'profile';
+export type DashboardSection = 'dashboard' | 'links' | 'referrals' | 'profile' | 'support';
+
+export const SUPPORT_TICKET_CATEGORIES = [
+  'Account Approval (7-14 Days)',
+  'Affiliate Link Issue',
+  'Referral & Withdrawal',
+  'Sales Guarantee',
+  'Other',
+] as const;
+
+export type SupportTicketCategory = (typeof SUPPORT_TICKET_CATEGORIES)[number];
+
+export interface SupportTicketRecord {
+  id: string;
+  sellerId: string;
+  sellerName: string;
+  sellerEmail: string;
+  category: SupportTicketCategory | string;
+  message: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+  resolvedAt?: string | null;
+}
 
 export const BUSINESS_TYPES: BusinessType[] = [
   'Individual Creator',

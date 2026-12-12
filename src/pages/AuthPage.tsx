@@ -9,7 +9,12 @@ import {
   UserPlus,
   ShieldCheck,
   Loader2,
+  KeyRound,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
 import { useSellerPlatform } from '../context/SellerPlatformContext';
 
@@ -31,6 +36,13 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Forgot Password modal state
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetError, setResetError] = useState('');
+  const [resetSuccess, setResetSuccess] = useState('');
+  const [isSendingReset, setIsSendingReset] = useState(false);
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
@@ -49,6 +61,58 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
       navigate('/dashboard', { replace: true });
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const openResetModal = () => {
+    setResetEmail(email.trim());
+    setResetError('');
+    setResetSuccess('');
+    setResetModalOpen(true);
+  };
+
+  const handlePasswordResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSendingReset) return;
+    setResetError('');
+    setResetSuccess('');
+
+    const cleanEmail = resetEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setResetError('Please enter a valid registered email address.');
+      return;
+    }
+
+    setIsSendingReset(true);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setResetSuccess(
+        'Password reset link sent! Please check your email inbox (and spam folder) to reset your password.'
+      );
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/user-not-found') {
+        setResetError(
+          'No seller account found with this email address. Please verify the email or register a new seller account.'
+        );
+      } else if (code === 'auth/invalid-email') {
+        setResetError('Please enter a valid email address.');
+      } else if (code === 'auth/too-many-requests') {
+        setResetError(
+          'Too many reset attempts detected. Please wait a few minutes before trying again.'
+        );
+      } else {
+        setResetError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to send password reset email right now. Please try again.'
+        );
+      }
+    } finally {
+      setIsSendingReset(false);
     }
   };
 
@@ -200,6 +264,15 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                <div className="mt-1.5 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={openResetModal}
+                    className="text-xs font-semibold text-[#1A73E8] hover:underline cursor-pointer"
+                  >
+                    Forgot Password?
+                  </button>
+                </div>
               </div>
 
               {error && (
@@ -249,6 +322,101 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
           )}
         </div>
       </main>
+
+      {/* Forgot Password Modal */}
+      {resetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#202124]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="forgot-password-title"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#DADCE0] shadow-xl p-6 sm:p-7 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#E8F0FE] border border-[#D2E3FC] text-[#1A73E8] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2
+                    id="forgot-password-title"
+                    className="font-display text-lg font-bold text-[#202124]"
+                  >
+                    Reset Your Password
+                  </h2>
+                  <p className="text-xs text-[#5F6368]">
+                    We&apos;ll email you a secure Firebase password reset link
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                aria-label="Close password reset dialog"
+                className="p-1.5 rounded-lg text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePasswordResetSubmit} className="space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="reset-seller-email"
+                  className="block text-xs font-semibold text-[#202124] mb-1.5"
+                >
+                  Registered Email Address
+                </label>
+                <input
+                  id="reset-seller-email"
+                  type="email"
+                  value={resetEmail}
+                  onChange={(e) => {
+                    setResetEmail(e.target.value);
+                    if (resetError) setResetError('');
+                    if (resetSuccess) setResetSuccess('');
+                  }}
+                  placeholder="seller@company.com"
+                  autoComplete="email"
+                  autoFocus
+                  className="w-full h-11 px-3.5 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20"
+                />
+              </div>
+
+              {resetError && (
+                <div className="rounded-lg bg-[#FCE8E6] border border-[#FAD2CF] px-3.5 py-2.5 text-xs font-medium text-[#D93025]">
+                  {resetError}
+                </div>
+              )}
+
+              {resetSuccess && (
+                <div className="rounded-lg bg-[#E6F4EA] border border-[#CEEAD6] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#137333]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{resetSuccess}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setResetModalOpen(false)}
+                  className="h-10 px-4 rounded-lg border border-[#DADCE0] text-sm font-medium text-[#202124] hover:bg-[#F8F9FA] cursor-pointer"
+                >
+                  {resetSuccess ? 'Back to Login' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSendingReset}
+                  className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-65 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  {isSendingReset && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Send Password Reset Link</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

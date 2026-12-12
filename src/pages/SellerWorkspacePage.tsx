@@ -26,13 +26,30 @@ import {
   Smartphone,
   CheckCircle2,
   Loader2,
+  Headphones,
+  Mail,
+  Send,
+  HelpCircle,
 } from 'lucide-react';
+import {
+  addDoc,
+  collection,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  where,
+} from 'firebase/firestore';
+import { auth, buildFirestoreErrorInfo, db, OperationType } from '../lib/firebase';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
 import { useSellerPlatform } from '../context/SellerPlatformContext';
 import {
   DashboardSection,
   SELLER_CATEGORIES,
   SellerCategory,
+  SUPPORT_TICKET_CATEGORIES,
+  SupportTicketCategory,
+  SupportTicketRecord,
 } from '../types/seller';
 import { validateIfscCode, validateUpiId } from '../utils/contentPolicy';
 
@@ -65,6 +82,12 @@ const SIDEBAR_ITEMS: Array<{
     label: 'Profile & Payouts',
     headerTitle: 'Profile & Payouts',
     icon: UserCog,
+  },
+  {
+    id: 'support',
+    label: 'Customer Support',
+    headerTitle: 'Customer Support',
+    icon: Headphones,
   },
 ];
 
@@ -136,6 +159,17 @@ export const SellerWorkspacePage: React.FC = () => {
   const [payoutSavedFlag, setPayoutSavedFlag] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
 
+  // Customer Support state
+  const [copiedSupportEmail, setCopiedSupportEmail] = useState(false);
+  const [ticketCategory, setTicketCategory] = useState<SupportTicketCategory>(
+    'Account Approval (7-14 Days)'
+  );
+  const [ticketMessage, setTicketMessage] = useState('');
+  const [ticketError, setTicketError] = useState('');
+  const [ticketSuccess, setTicketSuccess] = useState('');
+  const [isSubmittingTicket, setIsSubmittingTicket] = useState(false);
+  const [myTickets, setMyTickets] = useState<SupportTicketRecord[]>([]);
+
   useEffect(() => {
     if (!currentSeller) return;
     setNewCategory(currentSeller.primaryCategory || 'Tech & Electronics');
@@ -153,6 +187,57 @@ export const SellerWorkspacePage: React.FC = () => {
     // Sync form controls whenever authenticated seller switches or hydrates
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentSeller?.id]);
+
+  // Subscribe in real time to this seller's submitted support tickets
+  useEffect(() => {
+    if (!currentSeller?.id || !auth.currentUser || auth.currentUser.uid !== currentSeller.id) {
+      return;
+    }
+    const q = query(
+      collection(db, 'support_tickets'),
+      where('sellerId', '==', currentSeller.id),
+      limit(25)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: SupportTicketRecord[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const rawCreated = data.createdAt;
+          let createdIso = new Date().toISOString();
+          if (typeof rawCreated === 'string' && rawCreated.trim()) {
+            createdIso = rawCreated;
+          } else if (
+            rawCreated &&
+            typeof rawCreated === 'object' &&
+            'toDate' in rawCreated &&
+            typeof (rawCreated as { toDate?: unknown }).toDate === 'function'
+          ) {
+            try {
+              createdIso = (rawCreated as { toDate: () => Date }).toDate().toISOString();
+            } catch {}
+          }
+          return {
+            id: d.id,
+            sellerId: String(data.sellerId || currentSeller.id),
+            sellerName: String(data.sellerName || ''),
+            sellerEmail: String(data.sellerEmail || currentSeller.email),
+            category: String(data.category || 'Other'),
+            message: String(data.message || ''),
+            status: data.status === 'resolved' ? 'resolved' : 'open',
+            createdAt: createdIso,
+          };
+        });
+        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setMyTickets(list);
+      },
+      (err) => {
+        const info = buildFirestoreErrorInfo(err, OperationType.LIST, 'support_tickets');
+        console.error('Firestore Error: ', JSON.stringify(info));
+      }
+    );
+    return () => unsub();
+  }, [currentSeller?.id, currentSeller?.email]);
 
   const filteredLinks = useMemo(() => {
     if (!currentSeller) return [];
@@ -392,6 +477,56 @@ export const SellerWorkspacePage: React.FC = () => {
     setActiveSection(section);
     setMobileDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCopySupportEmail = async () => {
+    try {
+      await navigator.clipboard.writeText('support@clickbarry.com');
+      setCopiedSupportEmail(true);
+      showNotice('Support email copied to clipboard.', 'success');
+      window.setTimeout(() => setCopiedSupportEmail(false), 2000);
+    } catch {
+      showNotice('Copy failed — please email support@clickbarry.com directly.', 'error');
+    }
+  };
+
+  const handleSubmitSupportTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingTicket) return;
+    setTicketError('');
+    setTicketSuccess('');
+
+    const cleanMessage = ticketMessage.trim();
+    if (cleanMessage.length < 10) {
+      setTicketError('Please describe your issue in at least 10 characters so our team can help.');
+      return;
+    }
+
+    setIsSubmittingTicket(true);
+    try {
+      const sellerName = `${currentSeller.firstName} ${currentSeller.surname}`.trim();
+      await addDoc(collection(db, 'support_tickets'), {
+        sellerId: currentSeller.id,
+        sellerName,
+        sellerEmail: currentSeller.email,
+        category: ticketCategory,
+        message: cleanMessage,
+        status: 'open',
+        createdAt: serverTimestamp(),
+      });
+      setTicketMessage('');
+      setTicketSuccess(
+        'Support request submitted! Our compliance and support team will respond to your registered email shortly.'
+      );
+      showNotice('Support ticket submitted successfully.', 'success');
+    } catch (err) {
+      const info = buildFirestoreErrorInfo(err, OperationType.CREATE, 'support_tickets');
+      console.error('Firestore Error: ', JSON.stringify(info));
+      const msg = err instanceof Error && err.message ? err.message : 'Could not submit request.';
+      setTicketError(`Unable to submit support ticket: ${msg}`);
+    } finally {
+      setIsSubmittingTicket(false);
+    }
   };
 
   const renderAddLinkCard = () => (
@@ -850,8 +985,21 @@ export const SellerWorkspacePage: React.FC = () => {
             )}
           </div>
 
-          {/* Seller Verification Indicator + Profile */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Quick Support + Seller Verification Indicator + Profile */}
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => switchSection('support')}
+              className={`hidden xl:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'support'
+                  ? 'bg-[#E8F0FE] border-[#D2E3FC] text-[#1A73E8]'
+                  : 'bg-white border-[#DADCE0] text-[#3C4043] hover:bg-[#F8F9FA] hover:text-[#1A73E8]'
+              }`}
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>Need Help? Contact Support</span>
+            </button>
+
             {isSellerApproved ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E6F4EA] border border-[#CEEAD6] text-xs font-semibold text-[#137333] whitespace-nowrap">
                 <BadgeCheck className="w-3.5 h-3.5" />
@@ -1632,6 +1780,273 @@ export const SellerWorkspacePage: React.FC = () => {
               </section>
             </div>
           )}
+
+          {activeSection === 'support' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Direct Support Ticket Form */}
+                <section className="lg:col-span-7 rounded-xl bg-white border border-[#DADCE0] p-6">
+                  <form onSubmit={handleSubmitSupportTicket} className="space-y-5" noValidate>
+                    <div className="border-b border-[#E8EAED] pb-4 flex items-start justify-between gap-3">
+                      <div>
+                        <h2 className="font-display text-lg font-bold text-[#202124]">
+                          Submit a Support Request
+                        </h2>
+                        <p className="text-xs text-[#5F6368] mt-0.5">
+                          Send a direct ticket to Clickbarry Seller Support. Tickets are linked to your verified account ({currentSeller.email}).
+                        </p>
+                      </div>
+                      <div className="w-9 h-9 rounded-lg bg-[#E8F0FE] text-[#1A73E8] flex items-center justify-center shrink-0">
+                        <Headphones className="w-4 h-4" />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="support-category"
+                        className="block text-xs font-semibold text-[#202124] mb-1.5"
+                      >
+                        Issue Category
+                      </label>
+                      <select
+                        id="support-category"
+                        value={ticketCategory}
+                        onChange={(e) => {
+                          setTicketCategory(e.target.value as SupportTicketCategory);
+                          if (ticketError) setTicketError('');
+                          if (ticketSuccess) setTicketSuccess('');
+                        }}
+                        className="w-full h-11 px-3 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20 cursor-pointer"
+                      >
+                        {SUPPORT_TICKET_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label
+                          htmlFor="support-message"
+                          className="block text-xs font-semibold text-[#202124]"
+                        >
+                          Message
+                        </label>
+                        <span className="text-[11px] font-mono-tabular text-[#5F6368]">
+                          {ticketMessage.trim().length} / 10 min chars
+                        </span>
+                      </div>
+                      <textarea
+                        id="support-message"
+                        rows={5}
+                        value={ticketMessage}
+                        onChange={(e) => {
+                          setTicketMessage(e.target.value);
+                          if (ticketError) setTicketError('');
+                          if (ticketSuccess) setTicketSuccess('');
+                        }}
+                        placeholder="Describe your question or issue with your approval timeline, affiliate links, referrals, or payouts..."
+                        className="w-full p-3.5 rounded-lg border border-[#DADCE0] bg-white text-sm text-[#202124] placeholder:text-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#1A73E8]/20 resize-y"
+                      />
+                    </div>
+
+                    {ticketError && (
+                      <div className="rounded-lg bg-[#FCE8E6] border border-[#FAD2CF] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#D93025]">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{ticketError}</span>
+                      </div>
+                    )}
+
+                    {ticketSuccess && (
+                      <div className="rounded-lg bg-[#E6F4EA] border border-[#CEEAD6] px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-medium text-[#137333]">
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{ticketSuccess}</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <p className="text-[11px] text-[#5F6368]">
+                        Typical response time: within 24 business hours.
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={isSubmittingTicket}
+                        className="h-10 px-5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-65 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors shrink-0 cursor-pointer"
+                      >
+                        {isSubmittingTicket ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Send className="w-4 h-4" />
+                        )}
+                        <span>Submit Support Request</span>
+                      </button>
+                    </div>
+                  </form>
+                </section>
+
+                {/* Right Column: Official Email Support + Quick FAQ Box */}
+                <div className="lg:col-span-5 space-y-5">
+                  {/* Official Email Support Card */}
+                  <section className="rounded-xl bg-white border border-[#DADCE0] p-6 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#E8F0FE] text-[#1A73E8] text-[11px] font-semibold">
+                          Official Email Desk
+                        </span>
+                        <h2 className="font-display text-lg font-bold text-[#202124] mt-1.5">
+                          Official Email Support
+                        </h2>
+                        <p className="text-xs text-[#5F6368] mt-0.5">
+                          Reach our dedicated seller compliance and payout specialists directly.
+                        </p>
+                      </div>
+                      <div className="w-9 h-9 rounded-lg bg-[#E8F0FE] text-[#1A73E8] flex items-center justify-center shrink-0">
+                        <Mail className="w-4 h-4" />
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-[#F8F9FA] border border-[#E8EAED] px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="font-mono-tabular text-sm font-semibold text-[#202124] truncate">
+                        support@clickbarry.com
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopySupportEmail}
+                        className="h-8 px-3 rounded-lg border border-[#DADCE0] bg-white hover:bg-[#E8F0FE] text-xs font-semibold text-[#1A73E8] inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                      >
+                        {copiedSupportEmail ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#1E8E3E]" />
+                            <span className="text-[#1E8E3E]">Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy Email</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <a
+                      href={`mailto:support@clickbarry.com?subject=${encodeURIComponent(
+                        `Clickbarry Seller Support (${currentSeller.firstName} ${currentSeller.surname})`
+                      )}`}
+                      className="w-full h-10 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Mail className="w-4 h-4" />
+                      <span>Email Support</span>
+                    </a>
+                  </section>
+
+                  {/* Quick FAQ Box */}
+                  <section className="rounded-xl bg-white border border-[#DADCE0] p-6 space-y-4">
+                    <div className="flex items-center gap-2">
+                      <HelpCircle className="w-4 h-4 text-[#1A73E8]" />
+                      <h2 className="font-display text-base font-bold text-[#202124]">
+                        Quick Seller FAQs
+                      </h2>
+                    </div>
+
+                    <div className="space-y-3.5 text-xs">
+                      <div className="rounded-lg bg-[#F8F9FA] border border-[#E8EAED] p-3.5 space-y-1">
+                        <p className="font-semibold text-[#202124]">
+                          7–14 Day Admin Approval Timeline
+                        </p>
+                        <p className="text-[#5F6368] leading-relaxed">
+                          Every new seller account enters <span className="font-semibold text-[#202124]">Under Review</span> after ₹999 activation. Compliance verification completes in 7–14 days, after which link publishing unlocks and your 30-day sales guarantee starts.
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg bg-[#F8F9FA] border border-[#E8EAED] p-3.5 space-y-1">
+                        <p className="font-semibold text-[#202124]">
+                          ₹100 Instant Referral Bonus
+                        </p>
+                        <p className="text-[#5F6368] leading-relaxed">
+                          You can share your unique referral link right away—even while your account is under review—to earn ₹100 instant credit whenever a referred seller completes their ₹999 activation.
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg bg-[#F8F9FA] border border-[#E8EAED] p-3.5 space-y-1">
+                        <p className="font-semibold text-[#202124]">
+                          ₹500 Minimum Withdrawal
+                        </p>
+                        <p className="text-[#5F6368] leading-relaxed">
+                          Once your Referral Wallet reaches ₹500 (5 verified referrals), request a payout to your saved UPI ID or Bank Account from the Referral Program tab.
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+
+              {/* Seller's Own Recent Support Tickets */}
+              <section className="rounded-xl bg-white border border-[#DADCE0] overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#E8EAED] flex items-center justify-between">
+                  <h3 className="font-display text-base font-bold text-[#202124]">
+                    Your Support Tickets ({myTickets.length})
+                  </h3>
+                  <span className="text-xs text-[#5F6368]">Live status updates</span>
+                </div>
+                {myTickets.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-[#5F6368]">
+                    No support requests submitted yet. Use the form above if you need assistance.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E8EAED]">
+                    {myTickets.map((ticket) => (
+                      <div
+                        key={ticket.id}
+                        className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-[#202124]">
+                              {ticket.category}
+                            </span>
+                            <span className="text-xs text-[#5F6368] font-mono-tabular">
+                              {new Date(ticket.createdAt).toLocaleDateString('en-IN', {
+                                day: 'numeric',
+                                month: 'short',
+                                year: 'numeric',
+                              })}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#5F6368] leading-relaxed">
+                            {ticket.message}
+                          </p>
+                        </div>
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 rounded-md border text-xs font-semibold whitespace-nowrap shrink-0 self-start sm:self-center ${
+                            ticket.status === 'resolved'
+                              ? 'bg-[#E6F4EA] border-[#CEEAD6] text-[#137333]'
+                              : 'bg-[#FEF7E0] border-[#FDE293] text-[#B06000]'
+                          }`}
+                        >
+                          {ticket.status === 'resolved' ? 'Resolved' : 'Open'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* Subtle Workspace Support Footer */}
+          <footer className="pt-4 border-t border-[#E8EAED] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#5F6368]">
+            <span>Clickbarry Seller Workspace · support@clickbarry.com</span>
+            <button
+              type="button"
+              onClick={() => switchSection('support')}
+              className="inline-flex items-center gap-1.5 font-semibold text-[#1A73E8] hover:underline cursor-pointer"
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>Need Help? Contact Support</span>
+            </button>
+          </footer>
         </main>
       </div>
 
