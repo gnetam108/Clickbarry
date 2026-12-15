@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -9,52 +9,298 @@ import {
   ArrowRight,
 } from 'lucide-react';
 
+interface RazorpaySuccessResponse {
+  razorpay_order_id?: string;
+  razorpay_payment_id?: string;
+  razorpay_signature?: string;
+}
+
+interface RazorpayFailureResponse {
+  error?: {
+    code?: string;
+    description?: string;
+    reason?: string;
+  };
+}
+
+interface RazorpayCheckoutInstance {
+  open: () => void;
+  on: (event: string, callback: (resp: RazorpayFailureResponse) => void) => void;
+}
+
+type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckoutInstance;
+
+function getRazorpayConstructor(): RazorpayConstructor | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
+}
+
+export interface VerifiedRazorpayProof {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+}
+
 interface ActivationPolicyModalProps {
   isOpen: boolean;
   sellerName: string;
   sellerEmail: string;
+  sellerMobile?: string;
   onClose?: () => void;
-  onConfirmPayment: () => Promise<{ success: boolean; error?: string }>;
+  onConfirmPayment: (
+    paymentProof: VerifiedRazorpayProof
+  ) => Promise<{ success: boolean; error?: string }>;
   onComplete: () => void;
+}
+
+const RAZORPAY_SCRIPT_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
+const LIFETIME_ACTIVATION_AMOUNT_PAISE = 99900; // ₹999.00 INR
+
+function ensureRazorpayCheckoutLoaded(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (getRazorpayConstructor()) return Promise.resolve(true);
+
+  const existing = document.querySelector<HTMLScriptElement>(
+    `script[src="${RAZORPAY_SCRIPT_SRC}"]`
+  );
+  if (existing) {
+    return new Promise((resolve) => {
+      if (getRazorpayConstructor()) {
+        resolve(true);
+        return;
+      }
+      const timeout = window.setTimeout(() => resolve(Boolean(getRazorpayConstructor())), 6000);
+      existing.addEventListener(
+        'load',
+        () => {
+          window.clearTimeout(timeout);
+          resolve(Boolean(getRazorpayConstructor()));
+        },
+        { once: true }
+      );
+      existing.addEventListener(
+        'error',
+        () => {
+          window.clearTimeout(timeout);
+          resolve(false);
+        },
+        { once: true }
+      );
+    });
+  }
+
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = RAZORPAY_SCRIPT_SRC;
+    script.async = true;
+    script.onload = () => resolve(Boolean(getRazorpayConstructor()));
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+  });
 }
 
 export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
   isOpen,
   sellerName,
   sellerEmail,
+  sellerMobile,
   onClose,
   onConfirmPayment,
   onComplete,
 }) => {
   const [agreed, setAgreed] = useState(false);
-  const [paymentStage, setPaymentStage] = useState<'idle' | 'processing' | 'success'>('idle');
+  const [paymentStage, setPaymentStage] = useState<
+    'idle' | 'creating_order' | 'checkout_open' | 'verifying' | 'success'
+  >('idle');
   const [validationError, setValidationError] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      ensureRazorpayCheckoutLoaded().catch(() => {});
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
+  const isBusy = paymentStage !== 'idle' && paymentStage !== 'success';
+
   const handlePayClick = async () => {
+    if (isBusy || paymentStage === 'success') return;
+
     if (!agreed) {
       setValidationError(
         'Please confirm that you agree to the Terms, Sales Guarantee & Strict Content Policy.'
       );
       return;
     }
-    setValidationError('');
-    setPaymentStage('processing');
 
-    await new Promise((resolve) => window.setTimeout(resolve, 650));
-    const result = await onConfirmPayment();
-    if (!result.success) {
-      setPaymentStage('idle');
-      setValidationError(result.error || 'Could not complete seller activation. Please try again.');
+    const razorpayKeyId = (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim();
+    if (!razorpayKeyId) {
+      setValidationError(
+        'Razorpay Key ID is not configured (VITE_RAZORPAY_KEY_ID). Please check environment settings.'
+      );
       return;
     }
 
-    setPaymentStage('success');
-    window.setTimeout(() => {
-      onComplete();
-    }, 850);
+    setValidationError('');
+    setPaymentStage('creating_order');
+
+    try {
+      const [scriptReady, orderRes] = await Promise.all([
+        ensureRazorpayCheckoutLoaded(),
+        fetch('/api/create-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: LIFETIME_ACTIVATION_AMOUNT_PAISE,
+            currency: 'INR',
+            receipt: `cb_seller_${Date.now()}`,
+          }),
+        }),
+      ]);
+
+      const orderData = (await orderRes.json().catch(() => ({}))) as {
+        order_id?: string;
+        amount?: number;
+        currency?: string;
+        error?: string;
+      };
+
+      if (!orderRes.ok || !orderData.order_id) {
+        setPaymentStage('idle');
+        setValidationError(
+          orderData.error || 'Could not create Razorpay payment order. Please try again.'
+        );
+        return;
+      }
+
+      const RazorpayCtor = getRazorpayConstructor();
+      if (!scriptReady || !RazorpayCtor) {
+        setPaymentStage('idle');
+        setValidationError(
+          'Unable to load Razorpay Checkout. Please check your network or disable ad blockers and retry.'
+        );
+        return;
+      }
+
+      setPaymentStage('checkout_open');
+
+      const rzp = new RazorpayCtor({
+        key: razorpayKeyId,
+        amount: orderData.amount ?? LIFETIME_ACTIVATION_AMOUNT_PAISE,
+        currency: orderData.currency ?? 'INR',
+        name: 'ClickBarry',
+        description: '₹999 Lifetime Seller Account Activation',
+        order_id: orderData.order_id,
+        prefill: {
+          name: sellerName,
+          email: sellerEmail,
+          contact: sellerMobile || undefined,
+        },
+        theme: {
+          color: '#1A73E8',
+        },
+        modal: {
+          ondismiss: () => {
+            setPaymentStage((curr) => (curr === 'checkout_open' ? 'idle' : curr));
+            setValidationError(
+              'Payment cancelled. Your account was not charged — click Pay ₹999 when you are ready to complete activation.'
+            );
+          },
+        },
+        handler: async (response: RazorpaySuccessResponse) => {
+          const razorpayOrderId = response?.razorpay_order_id || '';
+          const razorpayPaymentId = response?.razorpay_payment_id || '';
+          const razorpaySignature = response?.razorpay_signature || '';
+
+          if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+            setPaymentStage('idle');
+            setValidationError('Razorpay returned an incomplete payment response.');
+            return;
+          }
+
+          setPaymentStage('verifying');
+          setValidationError('');
+
+          try {
+            const verifyRes = await fetch('/api/verify-payment', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                razorpay_order_id: razorpayOrderId,
+                razorpay_payment_id: razorpayPaymentId,
+                razorpay_signature: razorpaySignature,
+              }),
+            });
+
+            const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+              verified?: boolean;
+              success?: boolean;
+              error?: string;
+            };
+
+            if (!verifyRes.ok || !verifyData.verified) {
+              setPaymentStage('idle');
+              setValidationError(
+                verifyData.error ||
+                  'Payment signature verification failed. Please contact support if money was debited.'
+              );
+              return;
+            }
+
+            const result = await onConfirmPayment({
+              razorpayOrderId,
+              razorpayPaymentId,
+              razorpaySignature,
+            });
+
+            if (!result.success) {
+              setPaymentStage('idle');
+              setValidationError(
+                result.error || 'Payment verified, but seller profile setup failed. Please try again.'
+              );
+              return;
+            }
+
+            setPaymentStage('success');
+            window.setTimeout(() => {
+              onComplete();
+            }, 850);
+          } catch {
+            setPaymentStage('idle');
+            setValidationError(
+              'Network error while verifying your payment signature. Please try again.'
+            );
+          }
+        },
+      });
+
+      rzp.on('payment.failed', (failureResponse: RazorpayFailureResponse) => {
+        setPaymentStage('idle');
+        const reason =
+          failureResponse?.error?.description ||
+          failureResponse?.error?.reason ||
+          'Payment failed in Razorpay Checkout. Please retry with another payment method.';
+        setValidationError(reason);
+      });
+
+      rzp.open();
+    } catch {
+      setPaymentStage('idle');
+      setValidationError(
+        'Unable to reach the payment server. Please check your connection and try again.'
+      );
+    }
   };
+
+  const buttonLabel =
+    paymentStage === 'creating_order'
+      ? 'Creating Razorpay Order...'
+      : paymentStage === 'checkout_open'
+      ? 'Complete Payment in Razorpay Window...'
+      : paymentStage === 'verifying'
+      ? 'Verifying Payment Signature...'
+      : null;
 
   return (
     <div
@@ -103,7 +349,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                 Payment Verified — ₹999 Lifetime Access Active
               </h3>
               <p className="text-sm text-[#5F6368] max-w-sm mx-auto">
-                Your Verified Seller badge and 30-day sales guarantee window are now live. Redirecting to your Seller Dashboard...
+                Your Razorpay payment is verified and your Seller Account is now under compliance review. Redirecting to your Seller Dashboard...
               </p>
             </div>
           ) : (
@@ -115,7 +361,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                     ₹999 One-Time Subscription — Lifetime Access (No recurring fees)
                   </p>
                   <p className="text-xs text-[#5F6368] mt-0.5">
-                    Includes verified seller status, unlimited legitimate link publishing, and referral rewards.
+                    Includes verified seller review, unlimited legitimate link publishing after approval, and referral rewards.
                   </p>
                 </div>
                 <div className="text-right shrink-0">
@@ -138,7 +384,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                 <ShieldCheck className="w-5 h-5 text-[#1E8E3E] shrink-0 mt-0.5" />
                 <div className="text-[13px] leading-relaxed text-[#202124]">
                   <span className="font-semibold text-[#137333]">1st-Month Sales Guarantee:</span>{' '}
-                  New sellers get a guarantee of 5 to 10 sales within their first 30 days. If you get fewer than 5 sales within 1 month, your ₹999 subscription fee will be automatically refunded.
+                  New sellers get a guarantee of 5 to 10 sales within their first 30 days after approval. If you get fewer than 5 sales within 1 month, your ₹999 subscription fee will be eligible for refund.
                 </div>
               </div>
 
@@ -147,7 +393,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                 <input
                   type="checkbox"
                   checked={agreed}
-                  disabled={paymentStage === 'processing'}
+                  disabled={isBusy}
                   onChange={(e) => {
                     setAgreed(e.target.checked);
                     if (e.target.checked) setValidationError('');
@@ -160,7 +406,10 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
               </label>
 
               {validationError && (
-                <p className="text-xs font-medium text-[#D93025] bg-[#FCE8E6] border border-[#FAD2CF] rounded-lg px-3 py-2">
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-[#D93025] bg-[#FCE8E6] border border-[#FAD2CF] rounded-lg px-3 py-2"
+                >
                   {validationError}
                 </p>
               )}
@@ -169,13 +418,13 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
               <button
                 type="button"
                 onClick={handlePayClick}
-                disabled={paymentStage === 'processing'}
+                disabled={isBusy}
                 className="w-full h-12 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-70 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-[0_1px_2px_rgba(26,115,232,0.3)] cursor-pointer"
               >
-                {paymentStage === 'processing' ? (
+                {buttonLabel ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Processing ₹999 Activation...</span>
+                    <span>{buttonLabel}</span>
                   </>
                 ) : (
                   <>
@@ -187,7 +436,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
               </button>
 
               <p className="text-[11px] text-center text-[#5F6368]">
-                256-bit encrypted checkout • Lifetime seller access activates immediately upon verification
+                Secured by Razorpay Standard Checkout • 256-bit encrypted • Instant signature verification
               </p>
             </>
           )}

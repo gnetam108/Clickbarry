@@ -172,6 +172,8 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     profilePhoto: isHttpsImageUrl(account.profilePhoto) ? account.profilePhoto : null,
     socialLinks: account.socialLinks,
     payoutSettings: account.payoutSettings,
+    razorpayOrderId: account.razorpayOrderId ?? null,
+    razorpayPaymentId: account.razorpayPaymentId ?? null,
   };
 }
 
@@ -418,7 +420,11 @@ interface SellerPlatformContextValue {
   resetDraft: () => void;
   isEmailRegistered: (email: string) => boolean;
   loginSeller: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  activateAndRegisterSeller: () => Promise<{
+  activateAndRegisterSeller: (paymentProof?: {
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature?: string;
+  }) => Promise<{
     success: boolean;
     error?: string;
     account?: SellerAccount;
@@ -811,11 +817,16 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
     [accounts, showNotice]
   );
 
-  const activateAndRegisterSeller = useCallback(async (): Promise<{
-    success: boolean;
-    error?: string;
-    account?: SellerAccount;
-  }> => {
+  const activateAndRegisterSeller = useCallback(
+    async (paymentProof?: {
+      razorpayOrderId: string;
+      razorpayPaymentId: string;
+      razorpaySignature?: string;
+    }): Promise<{
+      success: boolean;
+      error?: string;
+      account?: SellerAccount;
+    }> => {
     const cleanFirst = draft.firstName.trim() || 'Seller';
     const cleanSurname = draft.surname.trim() || 'Account';
     const normalizedEmail = draft.email.trim().toLowerCase();
@@ -919,6 +930,8 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       affiliateLinks: [],
       referralHistory: [],
       withdrawalHistory: [],
+      razorpayOrderId: paymentProof?.razorpayOrderId ?? null,
+      razorpayPaymentId: paymentProof?.razorpayPaymentId ?? null,
     };
 
     if (auth.currentUser && auth.currentUser.uid === uid) {

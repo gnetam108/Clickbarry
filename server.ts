@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
+import { createOrderHandler, verifyPaymentHandler } from './server/razorpay';
 
 dotenv.config();
 dotenv.config({ path: '.env.local' });
@@ -23,9 +24,9 @@ const PORT = isProd
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Note: Razorpay order creation, HMAC-SHA256 payment verification, and webhooks
-// run exclusively inside Supabase Edge Functions (`razorpay-create-order`,
-// `razorpay-verify-payment`, `razorpay-webhook`) using Supabase Edge Function Secrets.
+// Razorpay Standard Checkout Backend API
+app.post('/api/create-order', createOrderHandler());
+app.post('/api/verify-payment', verifyPaymentHandler());
 
 // -----------------------------------------------------------------------------
 // MOUNT VITE IN DEV MODE OR SERVE BUILD IN PROD

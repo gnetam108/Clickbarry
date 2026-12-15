@@ -10,7 +10,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { ClickbarryLogo } from '../components/ClickbarryLogo';
-import { ActivationPolicyModal } from '../components/ActivationPolicyModal';
+import {
+  ActivationPolicyModal,
+  VerifiedRazorpayProof,
+} from '../components/ActivationPolicyModal';
 import { useSellerPlatform } from '../context/SellerPlatformContext';
 import {
   BUSINESS_TYPES,
@@ -111,8 +114,8 @@ export const RegisterPage: React.FC = () => {
     setShowActivationModal(true);
   };
 
-  const handlePaymentConfirmed = async () => {
-    return activateAndRegisterSeller();
+  const handlePaymentConfirmed = async (paymentProof: VerifiedRazorpayProof) => {
+    return activateAndRegisterSeller(paymentProof);
   };
 
   const handleActivationComplete = () => {
@@ -505,6 +508,7 @@ export const RegisterPage: React.FC = () => {
         isOpen={showActivationModal}
         sellerName={`${draft.firstName} ${draft.surname}`.trim() || 'New Seller'}
         sellerEmail={draft.email}
+        sellerMobile={`${draft.countryCode}${draft.mobileNumber.replace(/\D/g, '')}`}
         onClose={() => {
           setShowActivationModal(false);
           updateDraft({ step: 2 });
