@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { createOrderHandler, verifyPaymentHandler } from './server/razorpay';
+import { createOrderHandler, publicKeyHandler, verifyPaymentHandler } from './server/razorpay';
 
 dotenv.config();
 dotenv.config({ path: '.env.local' });
@@ -25,6 +25,7 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // Razorpay Standard Checkout Backend API
+app.get('/api/razorpay-key', publicKeyHandler());
 app.post('/api/create-order', createOrderHandler());
 app.post('/api/verify-payment', verifyPaymentHandler());
 

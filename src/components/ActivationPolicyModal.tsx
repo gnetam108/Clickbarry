@@ -134,20 +134,15 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
       return;
     }
 
-    const razorpayKeyId = (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim();
-    if (!razorpayKeyId) {
-      setValidationError(
-        'Razorpay Key ID is not configured (VITE_RAZORPAY_KEY_ID). Please check environment settings.'
-      );
-      return;
-    }
+    const envKeyId = (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim();
 
     setValidationError('');
     setPaymentStage('creating_order');
 
     try {
-      const [scriptReady, orderRes] = await Promise.all([
+      const [scriptReady, keyRes, orderRes] = await Promise.all([
         ensureRazorpayCheckoutLoaded(),
+        fetch('/api/razorpay-key').catch(() => null),
         fetch('/api/create-order', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -158,6 +153,11 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
           }),
         }),
       ]);
+
+      const keyData = keyRes && keyRes.ok
+        ? ((await keyRes.json().catch(() => ({}))) as { key_id?: string })
+        : {};
+      const razorpayKeyId = (keyData.key_id || envKeyId).trim();
 
       const orderData = (await orderRes.json().catch(() => ({}))) as {
         order_id?: string;
@@ -170,6 +170,14 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
         setPaymentStage('idle');
         setValidationError(
           orderData.error || 'Could not create Razorpay payment order. Please try again.'
+        );
+        return;
+      }
+
+      if (!razorpayKeyId) {
+        setPaymentStage('idle');
+        setValidationError(
+          'Razorpay Key ID is not configured (VITE_RAZORPAY_KEY_ID). Please check environment settings.'
         );
         return;
       }

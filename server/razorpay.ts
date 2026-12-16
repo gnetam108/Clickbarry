@@ -57,6 +57,15 @@ export function timingSafeHexCompare(expectedHex: string, actualHex: string): bo
   return crypto.timingSafeEqual(bufExpected, bufActual);
 }
 
+export function publicKeyHandler(
+  getCredentials: () => RazorpayEnvConfig = readRazorpayCredentials
+) {
+  return (_req: Request, res: Response): void => {
+    const { keyId } = getCredentials();
+    res.status(200).json({ key_id: keyId });
+  };
+}
+
 export function createOrderHandler(
   getCredentials: () => RazorpayEnvConfig = readRazorpayCredentials,
   createClient: (keyId: string, keySecret: string) => RazorpayOrderClient = defaultCreateClient
