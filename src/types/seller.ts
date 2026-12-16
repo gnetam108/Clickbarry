@@ -118,7 +118,7 @@ export const SUPPORT_TICKET_CATEGORIES = [
   'Account Approval (7-14 Days)',
   'Affiliate Link Issue',
   'Referral & Withdrawal',
-  'Sales Guarantee',
+  'Sales & Refund Policy',
   'Other',
 ] as const;
 

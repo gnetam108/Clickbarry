@@ -141,7 +141,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
 
     if (!agreed) {
       reportError(
-        'Please confirm that you agree to the Terms, Sales Guarantee & Strict Content Policy.'
+        'Please confirm that you agree to the Terms, Seller Protection & Strict Content Policy.'
       );
       return;
     }
@@ -412,12 +412,12 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                 </div>
               </div>
 
-              {/* Guarantee Box */}
+              {/* Protection Policy Box */}
               <div className="rounded-xl bg-[#E6F4EA] border border-[#1E8E3E]/35 p-4 flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#1E8E3E] shrink-0 mt-0.5" />
                 <div className="text-[13px] leading-relaxed text-[#202124]">
-                  <span className="font-semibold text-[#137333]">1st-Month Sales Guarantee:</span>{' '}
-                  New sellers get a guarantee of 5 to 10 sales within their first 30 days after approval. If you get fewer than 5 sales within 1 month, your ₹999 subscription fee will be eligible for refund.
+                  <span className="font-semibold text-[#137333]">1st-Month Sales Tracking &amp; Policy:</span>{' '}
+                  Approved sellers receive a 30-day sales tracker targeting 5 to 10 sales. Refund eligibility is reviewed only after completing 30 full days from Admin approval, subject to platform rules.
                 </div>
               </div>
 
@@ -434,7 +434,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                   className="mt-0.5 h-4 w-4 rounded border-[#5F6368] text-[#1A73E8] focus:ring-[#1A73E8] cursor-pointer"
                 />
                 <span className="text-sm font-medium text-[#202124]">
-                  I agree to the Terms, Sales Guarantee &amp; Strict Content Policy
+                  I agree to the Terms, Seller Protection &amp; Strict Content Policy
                 </span>
               </label>
 

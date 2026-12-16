@@ -546,7 +546,7 @@ export const SellerWorkspacePage: React.FC = () => {
           </div>
           <p className="text-xs text-[#5F6368] mt-0.5">
             {isSellerApproved
-              ? 'Publish compliant affiliate products for your 1st-Month Sales Guarantee window.'
+              ? 'Publish compliant affiliate products for your 1st-Month Sales Tracking window.'
               : 'Link publishing is disabled while our compliance team reviews your seller profile (7 to 14 days).'}
           </p>
         </div>
@@ -1066,7 +1066,7 @@ export const SellerWorkspacePage: React.FC = () => {
                   <Clock className="w-4 h-4" />
                 </div>
                 <p className="text-xs sm:text-sm font-medium text-[#202124] leading-snug">
-                  Your account is currently Under Review. Once approved by the admin, you can publish affiliate links and your 30-day sales guarantee period will begin.
+                  Your account is currently Under Review. Once approved by the admin, you can publish affiliate links and your 30-day sales tracking period will begin.
                 </p>
               </div>
               {activeSection !== 'referrals' && (
@@ -1109,11 +1109,11 @@ export const SellerWorkspacePage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* KPI 2: 1st-Month Sales Guarantee */}
+                {/* KPI 2: 1st-Month Sales Tracking */}
                 <div className="rounded-xl bg-white border border-[#DADCE0] p-5 flex flex-col justify-between gap-3">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-semibold uppercase tracking-wider text-[#5F6368]">
-                      1st-Month Sales Guarantee
+                      1st-Month Sales Tracking
                     </p>
                     <div className="w-8 h-8 rounded-lg bg-[#E6F4EA] text-[#1E8E3E] flex items-center justify-center">
                       <ShieldCheck className="w-4 h-4" />
@@ -1653,7 +1653,7 @@ export const SellerWorkspacePage: React.FC = () => {
                       Payout Settings
                     </h2>
                     <p className="text-xs text-[#5F6368] mt-0.5">
-                      Save your UPI ID and/or Bank Account details for referral withdrawals (₹500 min) and guarantee refunds.
+                      Save your UPI ID and/or Bank Account details for referral withdrawals (₹500 min) and eligible refunds.
                     </p>
                   </div>
 
@@ -1956,7 +1956,7 @@ export const SellerWorkspacePage: React.FC = () => {
                           7–14 Day Admin Approval Timeline
                         </p>
                         <p className="text-[#5F6368] leading-relaxed">
-                          Every new seller account enters <span className="font-semibold text-[#202124]">Under Review</span> after ₹999 activation. Compliance verification completes in 7–14 days, after which link publishing unlocks and your 30-day sales guarantee starts.
+                          Every new seller account enters <span className="font-semibold text-[#202124]">Under Review</span> after ₹999 activation. Compliance verification completes in 7–14 days, after which link publishing unlocks and your 30-day sales tracking window starts.
                         </p>
                       </div>
 

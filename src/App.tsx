@@ -15,6 +15,7 @@ import { AuthPage } from './pages/AuthPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SellerWorkspacePage } from './pages/SellerWorkspacePage';
 import { AdminPanelPage } from './pages/AdminPanelPage';
+import { LegalDocumentPage } from './pages/LegalDocumentPage';
 
 const RequireVerifiedSeller: React.FC<{ children: React.ReactElement }> = ({
   children,
@@ -86,6 +87,9 @@ function ClickbarryShell() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/signup" element={<RegisterPage />} />
           <Route path="/admin" element={<AdminPanelPage />} />
+          <Route path="/terms" element={<LegalDocumentPage kind="terms" />} />
+          <Route path="/privacy" element={<LegalDocumentPage kind="privacy" />} />
+          <Route path="/contact" element={<LegalDocumentPage kind="contact" />} />
           <Route
             path="/dashboard"
             element={

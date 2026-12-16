@@ -189,7 +189,7 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
                       Login
                     </p>
                     <p className="text-xs text-[#5F6368] mt-0.5 leading-relaxed">
-                      Already an activated seller? Access your affiliate links, sales guarantee, and referral wallet.
+                      Already an activated seller? Access your affiliate links, 30-day sales tracker, and referral wallet.
                     </p>
                   </div>
                 </div>
@@ -211,7 +211,7 @@ export const AuthPage: React.FC<{ initialView?: 'choose' | 'login' }> = ({
                       Register
                     </p>
                     <p className="text-xs text-[#5F6368] mt-0.5 leading-relaxed">
-                      New seller? Complete 3-step verification &amp; ₹999 lifetime activation with 30-day sales guarantee.
+                      New seller? Complete 3-step verification &amp; ₹999 lifetime activation with 30-day sales tracking.
                     </p>
                   </div>
                 </div>

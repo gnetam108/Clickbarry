@@ -86,14 +86,14 @@ const TRUST_CERTIFICATES: TrustCertificate[] = [
     sealLabel: '100% MONEY-BACK',
     stampLabel: 'ESCROW VERIFIED',
     title: '100% Money Protection & Escrow Certificate',
-    subtitle: '₹999 Money-Back Protection Guarantee',
+    subtitle: '₹999 Escrow & Seller Protection Policy',
     details:
-      '₹999 Escrow-Protected Subscription • Automated 30-Day Refund Guarantee (<5 Sales) • Zero-Risk Seller Onboarding',
+      '₹999 Escrow-Protected Subscription • 30-Day Refund Review Policy • Verified Seller Onboarding',
     declaration:
-      'This guarantees that every ₹999 one-time seller lifetime pass is covered under Clickbarry’s 30-day escrow protection covenant: fewer than 5 completed sales in month one triggers an automatic 100% refund.',
+      'This certifies that every ₹999 one-time seller lifetime pass is protected under Clickbarry’s 30-day platform review policy: refund eligibility is evaluated after completing 30 full days from admin approval, subject to compliance with platform rules.',
     highlights: [
       '₹999 Escrow-Protected Subscription',
-      'Automated 30-Day Refund Guarantee (<5 Sales)',
+      '30-Day Post-Approval Refund Review Policy',
       'Zero-Risk Verified Seller Onboarding',
     ],
     issuedTo: 'All Verified Clickbarry Sellers (₹999 Lifetime Pass)',

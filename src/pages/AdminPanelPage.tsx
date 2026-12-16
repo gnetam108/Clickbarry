@@ -536,7 +536,7 @@ export const AdminPanelPage: React.FC = () => {
       );
       setRefundTarget(null);
       showNotice(
-        `Marked ₹999 guarantee refund completed for ${seller.firstName} ${seller.surname}.`,
+        `Marked ₹999 refund completed for ${seller.firstName} ${seller.surname}.`,
         'success'
       );
     } catch (err) {
@@ -785,7 +785,7 @@ export const AdminPanelPage: React.FC = () => {
                 Clickbarry Admin Portal
               </h1>
               <p className="text-sm text-[#5F6368]">
-                Enter the administrator password to manage sellers, sales guarantees, and payout withdrawals.
+                Enter the administrator password to manage sellers, tracked sales, and payout withdrawals.
               </p>
             </div>
 
@@ -906,7 +906,7 @@ export const AdminPanelPage: React.FC = () => {
 
           <div className="rounded-xl bg-white border border-[#DADCE0] p-5 space-y-1.5">
             <div className="flex items-center justify-between text-xs font-medium text-[#5F6368]">
-              <span>Guarantee Sales Logged</span>
+              <span>Tracked Sales Logged</span>
               <CheckCircle2 className="w-4 h-4 text-[#1A73E8]" />
             </div>
             <p className="font-mono-tabular text-2xl font-bold text-[#202124]">
@@ -1544,7 +1544,7 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             <p className="text-sm text-[#5F6368] leading-relaxed">
-              Confirm that the ₹999 1st-Month Sales Guarantee refund has been processed for this seller. Their account status will be updated to Refunded in Firestore.
+              Confirm that the ₹999 30-day policy refund has been processed for this seller. Their account status will be updated to Refunded in Firestore.
             </p>
 
             <div className="flex items-center justify-end gap-2.5 pt-2">

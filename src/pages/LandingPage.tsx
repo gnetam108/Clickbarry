@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   ShieldCheck,
@@ -60,10 +60,10 @@ export const LandingPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => scrollToSection('sales-guarantee')}
+              onClick={() => scrollToSection('sales-protection')}
               className="text-sm font-medium text-[#5F6368] hover:text-[#1A73E8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Sales Guarantee
+              Sales Protection
             </button>
             <button
               type="button"
@@ -106,10 +106,10 @@ export const LandingPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => scrollToSection('sales-guarantee')}
+              onClick={() => scrollToSection('sales-protection')}
               className="block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-[#202124] hover:bg-[#F8F9FA] cursor-pointer"
             >
-              Sales Guarantee
+              Sales Protection
             </button>
             <button
               type="button"
@@ -142,11 +142,11 @@ export const LandingPage: React.FC = () => {
                 </div>
 
                 <h1 className="font-display font-bold text-[#202124] tracking-tight leading-[1.12] text-[clamp(2.15rem,4vw,3.35rem)]">
-                  Promote Your Affiliate Links with Guaranteed First-Month Sales
+                  Promote Your Affiliate Links with Tracked First-Month Sales
                 </h1>
 
                 <p className="text-base sm:text-lg text-[#5F6368] leading-relaxed max-w-2xl">
-                  List any legitimate affiliate product, get 5 to 10 guaranteed sales within 30 days—or get an automatic 100% refund of your ₹999 subscription.
+                  List any legitimate affiliate product, track 5 to 10 target sales within your 30-day post-approval window—with transparent post-30-day refund review on your ₹999 subscription.
                 </p>
 
                 <div className="pt-1 flex flex-wrap items-center gap-4">
@@ -160,15 +160,15 @@ export const LandingPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => scrollToSection('sales-guarantee')}
+                    onClick={() => scrollToSection('sales-protection')}
                     className="inline-flex items-center justify-center h-12 px-5 rounded-lg border border-[#DADCE0] bg-white hover:bg-[#F8F9FA] text-[#202124] text-sm font-medium transition-colors cursor-pointer"
                   >
-                    Read 30-Day Guarantee Terms
+                    Read 30-Day Policy Terms
                   </button>
                 </div>
               </div>
 
-              {/* Clean Material Seller Guarantee Card Preview */}
+              {/* Clean Material Seller Protection Card Preview */}
               <div className="lg:col-span-5">
                 <div className="rounded-2xl bg-[#F8F9FA] border border-[#DADCE0] p-6 space-y-5">
                   <div className="flex items-center justify-between pb-4 border-b border-[#E8EAED]">
@@ -177,7 +177,7 @@ export const LandingPage: React.FC = () => {
                         Seller Protection Plan
                       </p>
                       <p className="text-base font-bold text-[#202124] mt-0.5">
-                        30-Day Performance Guarantee
+                        30-Day Performance Tracking
                       </p>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-[#E8F0FE] text-[#1A73E8] flex items-center justify-center border border-[#D2E3FC]">
@@ -187,7 +187,7 @@ export const LandingPage: React.FC = () => {
 
                   <div className="grid grid-cols-2 gap-3">
                     <div className="rounded-xl bg-white border border-[#E8EAED] p-4">
-                      <p className="text-xs text-[#5F6368] font-medium">Guaranteed Sales</p>
+                      <p className="text-xs text-[#5F6368] font-medium">Target Sales</p>
                       <p className="font-mono-tabular text-2xl font-bold text-[#202124] mt-1">
                         5 – 10
                       </p>
@@ -201,7 +201,7 @@ export const LandingPage: React.FC = () => {
                         ₹999
                       </p>
                       <p className="text-[11px] text-[#5F6368] font-medium mt-1">
-                        One-time • Auto-refunded if &lt;5
+                        One-time • Post-30-day review
                       </p>
                     </div>
                   </div>
@@ -248,11 +248,11 @@ export const LandingPage: React.FC = () => {
                     <TrendingUp className="w-5 h-5 text-[#1E8E3E]" />
                   </div>
                   <h2 className="font-display text-[17px] font-bold text-[#202124] leading-snug">
-                    1st-Month Sales Guarantee: 5-10 Sales or ₹999 Auto Refund
+                    1st-Month Sales Benchmark: 5-10 Target Sales in 30 Days
                   </h2>
                 </div>
                 <p className="text-sm text-[#5F6368] leading-relaxed">
-                  Every newly verified seller receives a tracked 30-day launch window. Complete fewer than 5 sales in month one and receive an automatic 100% refund of ₹999.
+                  Every newly verified seller receives a tracked 30-day launch window after approval. Refund eligibility for the ₹999 fee is reviewed only after completing 30 full days.
                 </p>
               </div>
 
@@ -303,7 +303,7 @@ export const LandingPage: React.FC = () => {
                 How It Works
               </p>
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#202124] tracking-tight">
-                From Seller Onboarding to Guaranteed Sales in 30 Days
+                From Seller Onboarding to Tracked Sales in 30 Days
               </h2>
               <p className="text-sm sm:text-base text-[#5F6368] mt-2">
                 Built strictly for sellers and digital product promoters seeking clean compliance, predictable tracking, and zero recurring SaaS fees.
@@ -320,7 +320,7 @@ export const LandingPage: React.FC = () => {
                 {
                   step: 'Step 02',
                   title: 'Activate ₹999 Lifetime Pass',
-                  desc: 'Review the Sales Guarantee and Strict Content Policy, accept terms, and unlock lifetime seller access.',
+                  desc: 'Review the Sales Policy and Strict Content Policy, accept terms, and unlock lifetime seller access.',
                 },
                 {
                   step: 'Step 03',
@@ -329,8 +329,8 @@ export const LandingPage: React.FC = () => {
                 },
                 {
                   step: 'Step 04',
-                  title: 'Track 5–10 Guaranteed Sales',
-                  desc: 'Monitor verified clicks and your 30-day guarantee counter directly inside your Seller Dashboard.',
+                  title: 'Track 5–10 Target Sales',
+                  desc: 'Monitor verified clicks and your 30-day performance counter directly inside your Seller Dashboard.',
                 },
               ].map((item) => (
                 <div
@@ -351,9 +351,9 @@ export const LandingPage: React.FC = () => {
         {/* 50M+ Global Customers Growth Graph & Trust Metrics */}
         <GlobalGrowthAnalyticsCard />
 
-        {/* Sales Guarantee & Strict Policy Section */}
+        {/* Sales Protection & Strict Policy Section */}
         <section
-          id="sales-guarantee"
+          id="sales-protection"
           className="py-16 px-4 sm:px-6 bg-white border-b border-[#E8EAED]"
         >
           <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
@@ -361,13 +361,13 @@ export const LandingPage: React.FC = () => {
               <div className="space-y-4">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#137333] bg-[#E6F4EA] border border-[#CEEAD6] px-3 py-1 rounded-md">
                   <ShieldCheck className="w-4 h-4" />
-                  <span>1st-Month Sales Guarantee</span>
+                  <span>1st-Month Sales Tracking</span>
                 </div>
                 <h2 className="font-display text-2xl font-bold text-[#202124] tracking-tight">
-                  5 to 10 Guaranteed Sales in 30 Days — or 100% Auto Refund
+                  5 to 10 Target Sales Benchmark in 30 Days
                 </h2>
                 <p className="text-sm text-[#5F6368] leading-relaxed">
-                  New sellers receive a 30-day guarantee tracker inside their dashboard immediately after activating their ₹999 Lifetime Seller Account. If your published legitimate links receive fewer than 5 completed sales within your first 30 days, your ₹999 fee is automatically refunded.
+                  New sellers receive a 30-day performance tracker inside their dashboard immediately after Admin approval of their ₹999 Lifetime Seller Account. Refund eligibility is reviewed strictly after 30 full days from approval, subject to platform compliance.
                 </p>
               </div>
               <div className="pt-4 border-t border-[#E8EAED] grid grid-cols-3 gap-3 text-center">
@@ -381,7 +381,7 @@ export const LandingPage: React.FC = () => {
                 </div>
                 <div className="rounded-lg bg-[#F8F9FA] p-3">
                   <p className="font-mono-tabular text-lg font-bold text-[#1A73E8]">₹999</p>
-                  <p className="text-[11px] text-[#5F6368]">Auto Refund (&lt;5)</p>
+                  <p className="text-[11px] text-[#5F6368]">Post-30-Day Review</p>
                 </div>
               </div>
             </div>
@@ -436,10 +436,10 @@ export const LandingPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => scrollToSection('sales-guarantee')}
+              onClick={() => scrollToSection('sales-protection')}
               className="hover:text-[#1A73E8] cursor-pointer"
             >
-              Sales Guarantee
+              Sales Protection
             </button>
             <button
               type="button"
@@ -448,6 +448,15 @@ export const LandingPage: React.FC = () => {
             >
               Trust &amp; Security
             </button>
+            <Link to="/terms" className="hover:text-[#1A73E8] whitespace-nowrap">
+              Terms &amp; Conditions
+            </Link>
+            <Link to="/privacy" className="hover:text-[#1A73E8] whitespace-nowrap">
+              Privacy Policy
+            </Link>
+            <Link to="/contact" className="hover:text-[#1A73E8] whitespace-nowrap">
+              Contact Us
+            </Link>
             <button
               type="button"
               onClick={handleGetStarted}
