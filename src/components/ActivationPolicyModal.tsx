@@ -35,9 +35,9 @@ function getRazorpayConstructor(): RazorpayConstructor | undefined {
   return (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
 }
 
-const DEFAULT_RAZORPAY_KEY_ID = 'rzp_test_UCVowYW9OpR4bf';
+const LIVE_RAZORPAY_KEY_ID = 'rzp_live_UChTixZVMAh5wS';
 const RAZORPAY_KEY_ID =
-  (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim() || DEFAULT_RAZORPAY_KEY_ID;
+  (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim() || LIVE_RAZORPAY_KEY_ID;
 
 const RAZORPAY_SCRIPT_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
 const LIFETIME_ACTIVATION_AMOUNT_PAISE = 99900; // ₹999 in paise
@@ -152,19 +152,12 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
     const apiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
     try {
-      // Load Razorpay script and check whether Express backend (/api/create-order) is running
-      const [scriptReady, keyRes, orderRes] = await Promise.all([
+      const resolvedKeyId = RAZORPAY_KEY_ID || LIVE_RAZORPAY_KEY_ID;
+
+      // Load Razorpay script and check if backend order API is configured with the matching key mode
+      const [scriptReady, keyRes] = await Promise.all([
         loadRazorpayCheckoutScript(),
         fetch(`${apiBase}/api/razorpay-key`).catch(() => null),
-        fetch(`${apiBase}/api/create-order`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            amount: LIFETIME_ACTIVATION_AMOUNT_PAISE,
-            currency: 'INR',
-            receipt: `cb_seller_${Date.now()}`,
-          }),
-        }).catch(() => null),
       ]);
 
       const keyContentType = keyRes?.headers.get('content-type') || '';
@@ -173,22 +166,42 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
           ? ((await keyRes.json().catch(() => ({}))) as { key_id?: string })
           : {};
 
-      const resolvedKeyId =
-        (serverKeyData.key_id || '').trim() || RAZORPAY_KEY_ID || DEFAULT_RAZORPAY_KEY_ID;
+      const serverMatchesFrontendKey =
+        Boolean(serverKeyData.key_id) && serverKeyData.key_id?.trim() === resolvedKeyId;
 
-      // If Express backend responded with JSON order_id, include it and verify via /api/verify-payment;
-      // on static hosting (where /api returns HTML or 404), open Razorpay Standard Checkout directly.
-      const orderContentType = orderRes?.headers.get('content-type') || '';
-      const hasBackendOrderApi = Boolean(orderRes && orderContentType.includes('application/json'));
       let backendOrderId: string | undefined;
+      let orderAmount = LIFETIME_ACTIVATION_AMOUNT_PAISE;
+      let orderCurrency = 'INR';
 
-      if (hasBackendOrderApi && orderRes) {
-        const orderData = (await orderRes.json().catch(() => ({}))) as {
-          order_id?: string;
-          error?: string;
-        };
-        if (orderRes.ok && orderData.order_id) {
+      if (serverMatchesFrontendKey) {
+        const orderRes = await fetch(`${apiBase}/api/create-order`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: LIFETIME_ACTIVATION_AMOUNT_PAISE,
+            currency: 'INR',
+            receipt: `cb_seller_${Date.now()}`,
+          }),
+        }).catch(() => null);
+
+        const orderContentType = orderRes?.headers.get('content-type') || '';
+        if (orderRes && orderContentType.includes('application/json')) {
+          const orderData = (await orderRes.json().catch(() => ({}))) as {
+            order_id?: string;
+            amount?: number;
+            currency?: string;
+            error?: string;
+          };
+          if (!orderRes.ok || !orderData.order_id) {
+            setPaymentStage('idle');
+            reportError(
+              orderData.error || 'Could not create Razorpay payment order. Please try again.'
+            );
+            return;
+          }
           backendOrderId = orderData.order_id;
+          orderAmount = orderData.amount ?? LIFETIME_ACTIVATION_AMOUNT_PAISE;
+          orderCurrency = orderData.currency ?? 'INR';
         }
       }
 
@@ -205,8 +218,8 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
 
       const checkoutOptions: Record<string, unknown> = {
         key: resolvedKeyId,
-        amount: LIFETIME_ACTIVATION_AMOUNT_PAISE,
-        currency: 'INR',
+        amount: orderAmount,
+        currency: orderCurrency,
         name: 'Clickbarry',
         description: 'Lifetime Seller Subscription (One-Time)',
         ...(backendOrderId ? { order_id: backendOrderId } : {}),
@@ -241,7 +254,6 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
           setValidationError('');
 
           try {
-            // If backend created an order_id and returned signature, verify HMAC signature server-side first
             if (backendOrderId && razorpayOrderId && razorpaySignature) {
               const verifyRes = await fetch(`${apiBase}/api/verify-payment`, {
                 method: 'POST',
@@ -253,20 +265,18 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
                 }),
               });
 
-              const verifyContentType = verifyRes.headers.get('content-type') || '';
-              if (verifyContentType.includes('application/json')) {
-                const verifyData = (await verifyRes.json().catch(() => ({}))) as {
-                  verified?: boolean;
-                  error?: string;
-                };
-                if (!verifyRes.ok || !verifyData.verified) {
-                  setPaymentStage('idle');
-                  reportError(
-                    verifyData.error ||
-                      'Payment signature verification failed. Please retry or contact support.'
-                  );
-                  return;
-                }
+              const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+                verified?: boolean;
+                error?: string;
+              };
+
+              if (!verifyRes.ok || !verifyData.verified) {
+                setPaymentStage('idle');
+                reportError(
+                  verifyData.error ||
+                    'Payment signature verification failed. Payment was not marked as paid.'
+                );
+                return;
               }
             }
 

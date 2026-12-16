@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createOrderHandler, publicKeyHandler, verifyPaymentHandler } from './server/razorpay';
 
-dotenv.config();
+dotenv.config({ override: true });
 dotenv.config({ path: '.env.local' });
 
 const __filename = fileURLToPath(import.meta.url);
