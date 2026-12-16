@@ -35,10 +35,9 @@ function getRazorpayConstructor(): RazorpayConstructor | undefined {
   return (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
 }
 
-// Clear Key ID configuration: uses VITE_RAZORPAY_KEY_ID from .env if set,
-// otherwise paste your Razorpay Key ID in place of "YOUR_RAZORPAY_KEY_ID".
+const DEFAULT_RAZORPAY_KEY_ID = 'rzp_test_UCVowYW9OpR4bf';
 const RAZORPAY_KEY_ID =
-  (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim() || 'YOUR_RAZORPAY_KEY_ID';
+  (import.meta.env.VITE_RAZORPAY_KEY_ID || '').trim() || DEFAULT_RAZORPAY_KEY_ID;
 
 const RAZORPAY_SCRIPT_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
 const LIFETIME_ACTIVATION_AMOUNT_PAISE = 99900; // ₹999 in paise
@@ -175,16 +174,7 @@ export const ActivationPolicyModal: React.FC<ActivationPolicyModalProps> = ({
           : {};
 
       const resolvedKeyId =
-        (serverKeyData.key_id || '').trim() ||
-        (RAZORPAY_KEY_ID !== 'YOUR_RAZORPAY_KEY_ID' ? RAZORPAY_KEY_ID : '');
-
-      if (!resolvedKeyId || resolvedKeyId === 'YOUR_RAZORPAY_KEY_ID') {
-        setPaymentStage('idle');
-        reportError(
-          'Razorpay Key ID is not configured. Paste your Key ID into RAZORPAY_KEY_ID or set VITE_RAZORPAY_KEY_ID.'
-        );
-        return;
-      }
+        (serverKeyData.key_id || '').trim() || RAZORPAY_KEY_ID || DEFAULT_RAZORPAY_KEY_ID;
 
       // If Express backend responded with JSON order_id, include it and verify via /api/verify-payment;
       // on static hosting (where /api returns HTML or 404), open Razorpay Standard Checkout directly.
