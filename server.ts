@@ -24,6 +24,29 @@ const PORT = isProd
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// CORS allowlist for /api/* when static frontend (e.g. clickbarry.com) calls a separately hosted Express backend
+const ALLOWED_API_ORIGINS = new Set([
+  'https://clickbarry.com',
+  'https://www.clickbarry.com',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_API_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 // Razorpay Standard Checkout Backend API
 app.get('/api/razorpay-key', publicKeyHandler());
 app.post('/api/create-order', createOrderHandler());

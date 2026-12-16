@@ -91,6 +91,9 @@ export interface SellerAccount {
   affiliateLinks: AffiliateLinkItem[];
   referralHistory: ReferralActivityItem[];
   withdrawalHistory: WithdrawalHistoryItem[];
+  paymentId?: string | null;
+  paymentStatus?: 'paid' | 'pending' | string;
+  amountPaid?: number;
   razorpayOrderId?: string | null;
   razorpayPaymentId?: string | null;
 }

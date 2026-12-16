@@ -44,6 +44,7 @@ export const RegisterPage: React.FC = () => {
     updateDraft,
     isEmailRegistered,
     activateAndRegisterSeller,
+    showNotice,
   } = useSellerPlatform();
 
   const [step, setStep] = useState<1 | 2>(draft.step === 2 ? 2 : 1);
@@ -513,6 +514,7 @@ export const RegisterPage: React.FC = () => {
           setShowActivationModal(false);
           updateDraft({ step: 2 });
         }}
+        onErrorToast={(msg) => showNotice(msg, 'error')}
         onConfirmPayment={handlePaymentConfirmed}
         onComplete={handleActivationComplete}
       />

@@ -172,8 +172,11 @@ function toFirestoreSellerProfile(account: SellerAccount) {
     profilePhoto: isHttpsImageUrl(account.profilePhoto) ? account.profilePhoto : null,
     socialLinks: account.socialLinks,
     payoutSettings: account.payoutSettings,
+    paymentId: account.paymentId ?? account.razorpayPaymentId ?? null,
+    paymentStatus: account.paymentStatus ?? 'paid',
+    amountPaid: account.amountPaid ?? 999,
     razorpayOrderId: account.razorpayOrderId ?? null,
-    razorpayPaymentId: account.razorpayPaymentId ?? null,
+    razorpayPaymentId: account.razorpayPaymentId ?? account.paymentId ?? null,
   };
 }
 
@@ -421,7 +424,7 @@ interface SellerPlatformContextValue {
   isEmailRegistered: (email: string) => boolean;
   loginSeller: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   activateAndRegisterSeller: (paymentProof?: {
-    razorpayOrderId: string;
+    razorpayOrderId?: string;
     razorpayPaymentId: string;
     razorpaySignature?: string;
   }) => Promise<{
@@ -819,7 +822,7 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
 
   const activateAndRegisterSeller = useCallback(
     async (paymentProof?: {
-      razorpayOrderId: string;
+      razorpayOrderId?: string;
       razorpayPaymentId: string;
       razorpaySignature?: string;
     }): Promise<{
@@ -930,6 +933,9 @@ export const SellerPlatformProvider: React.FC<{ children: React.ReactNode }> = (
       affiliateLinks: [],
       referralHistory: [],
       withdrawalHistory: [],
+      paymentId: paymentProof?.razorpayPaymentId ?? null,
+      paymentStatus: 'paid',
+      amountPaid: 999,
       razorpayOrderId: paymentProof?.razorpayOrderId ?? null,
       razorpayPaymentId: paymentProof?.razorpayPaymentId ?? null,
     };
